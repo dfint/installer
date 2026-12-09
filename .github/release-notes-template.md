@@ -1,4 +1,4 @@
-DFInt Installer installs and updates community translations for Dwarf Fortress. Select your game executable and choose a language. When you click **Update**, the installer downloads the required localization files and adds or replaces files in your game folder.
+The localization installer installs and updates community translations for Dwarf Fortress. Select your game executable and choose a language. When you click **Install** or **Update**, the installer downloads the required localization files and adds or replaces files in your game folder.
 
 ## Download
 
