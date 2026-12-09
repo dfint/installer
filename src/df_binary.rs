@@ -211,13 +211,6 @@ impl DfBinary {
     let base_stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let quarantine_dir = unique_quarantine_dir(&quarantine_root, &base_stamp)?;
 
-    let patch_id = Self::patch_id_path_for(path);
-    let patch_id_name = patch_id
-      .file_name()
-      .context("Patch identity path has no filename")?;
-    std::fs::rename(&patch_id, quarantine_dir.join(patch_id_name))
-      .with_context(|| format!("Quarantine {}", patch_id.display()))?;
-
     let backup = Self::backup_path_for(path);
     if let Some(backup_name) = backup.file_name() {
       match std::fs::rename(&backup, quarantine_dir.join(backup_name)) {
@@ -225,6 +218,13 @@ impl DfBinary {
         result => result.with_context(|| format!("Quarantine {}", backup.display()))?,
       }
     }
+
+    let patch_id = Self::patch_id_path_for(path);
+    let patch_id_name = patch_id
+      .file_name()
+      .context("Patch identity path has no filename")?;
+    std::fs::rename(&patch_id, quarantine_dir.join(patch_id_name))
+      .with_context(|| format!("Quarantine {}", patch_id.display()))?;
     Ok(true)
   }
 
