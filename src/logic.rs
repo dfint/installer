@@ -610,7 +610,8 @@ impl App {
     let dict_manifest = self.dict_metadata.manifest.clone();
     let hook_supported = self.hook_supported();
     let need_hook = hook_supported && hook_manifest.checksum != self.hook_checksum;
-    let need_dict = dict_manifest.checksum != self.dict_checksum && self.selected_language != "None";
+    let need_dict =
+      dict_manifest.checksum != 0 && dict_manifest.checksum != self.dict_checksum && self.selected_language != "None";
     let need_clean_patch = self.patch_files_present();
     if need_clean_patch && !hook_supported {
       error!(self, t!("This DF version is not supported"));
