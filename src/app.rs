@@ -278,9 +278,14 @@ impl eframe::App for App {
           ui.label(t!("Mode"));
           ui.add_enabled_ui(self.loading == 0, |ui| {
             ui.horizontal(|ui| {
+              let previous_mode = self.mode;
               ui.selectable_value(&mut self.mode, TranslationMode::Hook, t!("Hook"));
               ui.selectable_value(&mut self.mode, TranslationMode::Patch, t!("Patch"));
               ui.selectable_value(&mut self.mode, TranslationMode::Hybrid, t!("Hybrid"));
+              if previous_mode != self.mode {
+                self.sync_selected_language();
+                self.refresh_local_state();
+              }
             });
           });
           ui.end_row();

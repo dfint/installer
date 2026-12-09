@@ -53,13 +53,12 @@ impl DictMetadata {
   }
 
   pub fn pick_language_by_name(&mut self, language: String) {
-    if let Some(manifest) = self
+    self.manifest = self
       .vec_manifests
       .iter()
       .find(|item| item.language == language)
-    {
-      self.manifest = manifest.clone();
-    }
+      .cloned()
+      .unwrap_or_default();
   }
 
   pub fn pick_language_by_code(&mut self, code: Option<String>) -> Option<String> {

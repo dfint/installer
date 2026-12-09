@@ -427,32 +427,46 @@ impl App {
     error!(self, msg.clone(), format!("{err:#}"));
   }
 
-  fn sync_selected_language(&mut self) {
+  pub fn sync_selected_language(&mut self) {
+    let (known, supported) = match self.mode {
+      TranslationMode::Patch => (
+        !self.dict_v4_metadata.vec_manifests.is_empty(),
+        self
+          .dict_v4_metadata
+          .vec_manifests
+          .iter()
+          .any(|item| item.language == self.selected_language),
+      ),
+      TranslationMode::Hook | TranslationMode::Hybrid => (
+        !self.dict_metadata.vec_manifests.is_empty(),
+        self
+          .dict_metadata
+          .vec_manifests
+          .iter()
+          .any(|item| item.language == self.selected_language),
+      ),
+    };
+    if known && !supported {
+      self.selected_language = "None".into();
+    }
+
     if self.selected_language == "None" {
       let code = system_language_code();
       let detected = match self.mode {
-        TranslationMode::Patch => self
-          .dict_v4_metadata
-          .pick_language_by_code(Some(&code))
-          .or_else(|| self.dict_metadata.pick_language_by_code(Some(code))),
-        TranslationMode::Hook | TranslationMode::Hybrid => self
-          .dict_metadata
-          .pick_language_by_code(Some(code.clone()))
-          .or_else(|| self.dict_v4_metadata.pick_language_by_code(Some(&code))),
+        TranslationMode::Patch => self.dict_v4_metadata.pick_language_by_code(Some(&code)),
+        TranslationMode::Hook | TranslationMode::Hybrid => self.dict_metadata.pick_language_by_code(Some(code)),
       };
       if let Some(language) = detected {
         self.selected_language = language;
       }
     }
 
-    if self.selected_language != "None" {
-      self
-        .dict_metadata
-        .pick_language_by_name(self.selected_language.clone());
-      self
-        .dict_v4_metadata
-        .pick_language_by_name(&self.selected_language);
-    }
+    self
+      .dict_metadata
+      .pick_language_by_name(self.selected_language.clone());
+    self
+      .dict_v4_metadata
+      .pick_language_by_name(&self.selected_language);
   }
 
   pub fn on_start(&mut self) {
