@@ -1,6 +1,6 @@
 use anyhow::Result;
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{
   app::{App, State},
@@ -8,9 +8,13 @@ use crate::{
   constants::*,
   df_binary::DfBinary,
   dict_metadata::DictMetadata,
+  dict_v4_metadata::DictV4Metadata,
   fetch::batch_download_to_file,
   hook_metadata::HookMetadata,
   localization::{LOCALE, t},
+  patcher,
+  patcher_metadata::PatcherMetadata,
+  settings::{PatcherBackend, TranslationMode},
   utils::*,
 };
 
@@ -24,33 +28,100 @@ macro_rules! error {
   };
 }
 
+pub struct StartupData {
+  pub bin: PathBuf,
+  pub selected_language: String,
+  pub hook_metadata: HookMetadata,
+  pub dict_metadata: DictMetadata,
+  pub patcher_metadata: PatcherMetadata,
+  pub dict_v4_metadata: DictV4Metadata,
+}
+
 pub enum Message {
   HookMetadataLoaded(Result<HookMetadata>),
   DictMetadataLoaded(Result<DictMetadata>),
+  PatcherMetadataLoaded(Result<PatcherMetadata>),
+  DictV4MetadataLoaded(Result<DictV4Metadata>),
   HookUpdated(Result<()>),
   DictUpdated(Result<()>),
-  StartupDataLoaded((PathBuf, String, HookMetadata, DictMetadata)),
+  HookSwitchCompleted(Result<()>),
+  PatchUpdated(Result<()>),
+  LocalizationDeleted(Result<()>),
+  StartupDataLoaded(StartupData),
   DfRunning(bool),
 }
 
 impl App {
-  /// Returns whether no localization files or modified font are present.
+  /// Returns whether no localization files, patch backups, or modified font are present.
   pub fn clean_installation(&self) -> bool {
     !self.any_localization_files_present()
   }
 
+  /// Returns whether any hook files are currently installed in the game directory.
+  pub fn hook_files_present(&self) -> bool {
+    self.bin.valid
+      && (self.bin.lib_path.is_file()
+        || self.bin.dir.join(PATH_CONFIG).is_file()
+        || self.bin.dir.join(PATH_OFFSETS).is_file()
+        || self.bin.dir.join(PATH_DICT).is_file())
+  }
+
+  /// Returns whether executable or external-file patch backups are present.
+  pub fn patch_backups_present(&self) -> bool {
+    self.bin.valid
+      && (self.bin.backup_path().is_file() || self.bin.patch_id_path().is_file() || self.external_backups_present)
+  }
+
+  /// Returns whether any patcher binaries, v4 dictionaries, or patch backups are present.
+  pub fn patch_files_present(&self) -> bool {
+    self.bin.valid
+      && (self.patch_backups_present()
+        || self.bin.dir.join(PATH_PATCHER_CLI).is_file()
+        || self.bin.dir.join(PATH_PATCHER_LIB).is_file()
+        || self.bin.dir.join(PATH_HARDCODED_DICT).is_file()
+        || self.bin.dir.join(PATH_OBJECTS_DICT).is_file()
+        || self.bin.dir.join(PATH_LUA_DICT).is_file()
+        || self.bin.dir.join(PATH_TEXT_SET_DICT).is_file())
+  }
+
   /// Returns whether localization files or a modified font are present.
   pub fn any_localization_files_present(&self) -> bool {
-    self.bin.lib_path.is_file()
-      || self.bin.dir.join(PATH_CONFIG).is_file()
-      || self.bin.dir.join(PATH_OFFSETS).is_file()
-      || self.bin.dir.join(PATH_DICT).is_file()
-      || self.bin.dir.join(PATH_ENCODING).is_file()
-      || self.font_is_modified()
+    self.hook_files_present()
+      || self.patch_files_present()
+      || (self.bin.valid && (self.bin.dir.join(PATH_ENCODING).is_file() || self.font_is_modified()))
   }
 
   fn font_is_modified(&self) -> bool {
     std::fs::read(self.bin.dir.join(PATH_FONT)).is_ok_and(|font| crc32fast::hash(&font) != ORIGINAL_FONT_CHECKSUM)
+  }
+
+  /// Returns whether the patch appears applied for the currently selected `dict_v4` manifest.
+  pub fn compute_patch_applied(&self) -> bool {
+    if !self.bin.valid || self.dict_v4_metadata.manifest.checksum == 0 {
+      return false;
+    }
+    if self.dict_v4_metadata.manifest.hardcoded_csv.is_some()
+      && (!self.bin.backup_path().is_file() || !self.bin.patch_id_path().is_file())
+    {
+      return false;
+    }
+    let has_external_dicts = self.dict_v4_metadata.manifest.objects_csv.is_some()
+      || self.dict_v4_metadata.manifest.lua_csv.is_some()
+      || self.dict_v4_metadata.manifest.text_set_csv.is_some();
+    if has_external_dicts && !self.external_backups_present {
+      return false;
+    }
+    true
+  }
+
+  /// Refreshes local checksums and cached patch status flags from disk.
+  pub fn refresh_local_state(&mut self) {
+    self.external_backups_present = self.bin.valid && has_external_backups(&self.bin.dir);
+    self.hook_checksum = self.local_hook_checksum().unwrap_or(0);
+    self.dict_checksum = self.local_dict_checksum().unwrap_or(0);
+    self.patcher_checksum = self.local_patcher_checksum().unwrap_or(0);
+    self.dict_v4_checksum = self.local_dict_v4_checksum().unwrap_or(0);
+    self.patch_applied = self.compute_patch_applied();
   }
 
   /// Shows a native file picker filtered to Dwarf Fortress executables.
@@ -90,10 +161,12 @@ impl App {
         return;
       }
       self.bin = bin;
-      self.hook_checksum = self.local_hook_checksum().unwrap_or(0);
-      self.dict_checksum = self.local_dict_checksum().unwrap_or(0);
       self.hook_metadata.pick_df_checksum(self.bin.checksum);
-      self.delete_hook_show = self.delete_old_data_check();
+      self
+        .patcher_metadata
+        .pick(self.patcher_backend, self.bin.checksum);
+      self.refresh_local_state();
+      self.delete_old_data_show = self.delete_old_data_check();
     } else if !self.bin.valid {
       self.closing = true;
       ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -101,6 +174,8 @@ impl App {
   }
 
   pub fn on_close(&mut self) {
+    self.settings.mode = self.mode;
+    self.settings.patcher_backend = self.patcher_backend;
     if self.bin.valid {
       self.settings.bin = self.bin.path.clone();
       self
@@ -114,20 +189,25 @@ impl App {
         vec_hook_manifests: self.hook_metadata.vec_manifests.clone(),
         dict_manifest: self.dict_metadata.manifest.clone(),
         vec_dict_manifests: self.dict_metadata.vec_manifests.clone(),
+        patcher_manifest: self.patcher_metadata.manifest.clone(),
+        vec_patcher_manifests: self.patcher_metadata.vec_manifests.clone(),
+        dict_v4_manifest: self.dict_v4_metadata.manifest.clone(),
+        vec_dict_v4_manifests: self.dict_v4_metadata.vec_manifests.clone(),
       }
       .save();
     }
   }
 
   pub fn update_state(&mut self) {
-    for msg in self.pool.poll() {
+    let messages: Vec<Message> = self.pool.poll().collect();
+    for msg in messages {
       match msg {
         Message::HookMetadataLoaded(result) => {
           self.hook_metadata_loading = false;
           match result {
             Ok(metadata) => {
               self.hook_metadata = metadata;
-              if self.hook_metadata.manifest.checksum == 0 && self.bin.valid {
+              if self.mode == TranslationMode::Hook && self.hook_metadata.manifest.checksum == 0 && self.bin.valid {
                 error!(self, t!("This DF version is not supported"));
               }
             }
@@ -141,20 +221,46 @@ impl App {
           match result {
             Ok(metadata) => {
               self.dict_metadata = metadata;
-              if self.selected_language == "None"
-                && let Some(language) = self.dict_metadata.pick_language_by_code(Some(
-                  sys_locale::get_locale()
-                    .unwrap_or("en-US".to_string())
-                    .split('-')
-                    .collect::<Vec<&str>>()[0]
-                    .to_owned(),
-                ))
+              self.sync_selected_language();
+              self.refresh_local_state();
+            }
+            Err(err) => {
+              error!(self, t!("Unable to fetch dictionary metadata..."), err.to_string());
+            }
+          }
+        }
+        Message::PatcherMetadataLoaded(result) => {
+          self.patcher_metadata_loading = false;
+          match result {
+            Ok(metadata) => {
+              self.patcher_metadata = metadata;
+              if self.bin.valid {
+                self
+                  .patcher_metadata
+                  .pick(self.patcher_backend, self.bin.checksum);
+              }
+              if self.mode == TranslationMode::Patch
+                && self.patcher_metadata.manifest.file_checksum == 0
+                && self.bin.valid
               {
-                self.selected_language = language
+                error!(self, t!("This platform is not supported by patcher"));
               }
             }
             Err(err) => {
-              error!(self, t!("Unable to fetch hook metadata..."), err.to_string());
+              error!(self, t!("Unable to fetch patcher metadata..."), err.to_string());
+            }
+          }
+        }
+        Message::DictV4MetadataLoaded(result) => {
+          self.dict_v4_metadata_loading = false;
+          match result {
+            Ok(metadata) => {
+              self.dict_v4_metadata = metadata;
+              self.sync_selected_language();
+              self.refresh_local_state();
+            }
+            Err(err) => {
+              error!(self, t!("Unable to fetch dictionary metadata..."), err.to_string());
             }
           }
         }
@@ -162,7 +268,7 @@ impl App {
           match result {
             Ok(_) => {
               self.toast.success(t!("Hook updated"));
-              self.hook_checksum = self.local_hook_checksum().unwrap_or(0)
+              self.refresh_local_state();
             }
             Err(err) => {
               error!(self, t!("Unable to update hook..."), err.to_string());
@@ -174,62 +280,105 @@ impl App {
           match result {
             Ok(_) => {
               self.toast.success(t!("Dictionary updated"));
-              self.dict_checksum = self.local_dict_checksum().unwrap_or(0)
+              self.refresh_local_state();
             }
             Err(err) => {
-              let is_permission_denied = err.chain().any(|cause| {
-                if let Some(io_err) = cause.downcast_ref::<std::io::Error>() {
-                  io_err.kind() == std::io::ErrorKind::PermissionDenied
-                } else {
-                  false
-                }
-              });
-
-              error!(
-                self,
-                match is_permission_denied {
-                  true => t!("Permission denied, check if the directory and files are writable"),
-                  false => t!("Unable to update dictionary"),
-                },
-                err.to_string()
-              );
+              self.report_io_or_error(t!("Unable to update dictionary"), err);
             }
           };
           self.loading -= 1;
         }
-        Message::StartupDataLoaded((bin, selected_language, hook_metadata, dict_metadata)) => {
-          self.bin = DfBinary::new(bin);
-          self.selected_language = selected_language;
-          self.hook_metadata = hook_metadata;
-          self.dict_metadata = dict_metadata;
+        Message::HookSwitchCompleted(result) => {
+          match result {
+            Ok(_) => {
+              self.toast.success(t!("Hook updated"));
+              if self.bin.valid {
+                self.bin = DfBinary::new(self.bin.path.clone());
+              }
+              self.refresh_local_state();
+            }
+            Err(err) => {
+              self.report_io_or_error(t!("Unable to update hook..."), err);
+            }
+          };
+          self.loading -= 1;
+        }
+        Message::PatchUpdated(result) => {
+          match result {
+            Ok(_) => {
+              self.toast.success(t!("Patch translation updated"));
+              if self.bin.valid {
+                self.bin = DfBinary::new(self.bin.path.clone());
+              }
+              self.refresh_local_state();
+            }
+            Err(err) => {
+              self.report_io_or_error(t!("Unable to apply patch translation"), err);
+            }
+          };
+          self.loading -= 1;
+        }
+        Message::LocalizationDeleted(result) => {
+          match result {
+            Ok(_) => {
+              if self.bin.valid {
+                self.bin = DfBinary::new(self.bin.path.clone());
+              }
+              self.refresh_local_state();
+              self
+                .toast
+                .success(t!("Localization files successfully deleted"));
+            }
+            Err(err) => {
+              self.report_io_or_error(t!("Unable to delete localization files"), err);
+            }
+          };
+          self.loading -= 1;
+        }
+        Message::StartupDataLoaded(data) => {
+          self.bin = DfBinary::new(data.bin);
+          self.selected_language = data.selected_language;
+          self.hook_metadata = data.hook_metadata;
+          self.dict_metadata = data.dict_metadata;
+          self.patcher_metadata = data.patcher_metadata;
+          self.dict_v4_metadata = data.dict_v4_metadata;
+          if self.bin.valid {
+            self.hook_metadata.pick_df_checksum(self.bin.checksum);
+            self
+              .patcher_metadata
+              .pick(self.patcher_backend, self.bin.checksum);
+          }
+          self.sync_selected_language();
+          self.refresh_local_state();
 
-          self.hook_checksum = self.local_hook_checksum().unwrap_or(0);
-          self.hook_metadata_loading = true;
           let checksum = self.bin.checksum;
+          let selected_language = self.selected_language.clone();
+
+          self.hook_metadata_loading = true;
           self.pool.execute(
             move || HookMetadata::from_url(URL_HOOK_MANIFEST, Some(checksum)),
             Message::HookMetadataLoaded,
           );
 
-          self.dict_checksum = self.local_dict_checksum().unwrap_or(0);
           self.dict_metadata_loading = true;
-          let selected_language = self.selected_language.clone();
+          let dict_lang = selected_language.clone();
           self.pool.execute(
-            move || DictMetadata::from_url(URL_DICT_MANIFEST, Some(selected_language)),
+            move || DictMetadata::from_url(URL_DICT_MANIFEST, Some(dict_lang)),
             Message::DictMetadataLoaded,
           );
 
-          if self.selected_language == "None"
-            && let Some(language) = self.dict_metadata.pick_language_by_code(Some(
-              sys_locale::get_locale()
-                .unwrap_or("en-US".to_string())
-                .split('-')
-                .collect::<Vec<&str>>()[0]
-                .to_owned(),
-            ))
-          {
-            self.selected_language = language;
-          }
+          self.patcher_metadata_loading = true;
+          let backend = self.patcher_backend;
+          self.pool.execute(
+            move || PatcherMetadata::from_url(URL_PATCHER_MANIFEST, backend, Some(checksum)),
+            Message::PatcherMetadataLoaded,
+          );
+
+          self.dict_v4_metadata_loading = true;
+          self.pool.execute(
+            move || DictV4Metadata::from_url(URL_DICT_V4_MANIFEST, Some(selected_language)),
+            Message::DictV4MetadataLoaded,
+          );
 
           self.delete_old_data_show = self.delete_old_data_check();
           self.state = State::Idle;
@@ -241,8 +390,52 @@ impl App {
     }
   }
 
+  fn report_io_or_error(&mut self, default_message: String, err: anyhow::Error) {
+    let is_permission_denied = err.chain().any(|cause| {
+      cause
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::PermissionDenied)
+    });
+
+    let msg = match is_permission_denied {
+      true => t!("Permission denied, check if the directory and files are writable"),
+      false => default_message,
+    };
+    error!(self, msg.clone(), err.to_string());
+  }
+
+  fn sync_selected_language(&mut self) {
+    if self.selected_language == "None" {
+      let code = system_language_code();
+      let detected = match self.mode {
+        TranslationMode::Patch => self
+          .dict_v4_metadata
+          .pick_language_by_code(Some(&code))
+          .or_else(|| self.dict_metadata.pick_language_by_code(Some(code))),
+        TranslationMode::Hook | TranslationMode::Hybrid => self
+          .dict_metadata
+          .pick_language_by_code(Some(code.clone()))
+          .or_else(|| self.dict_v4_metadata.pick_language_by_code(Some(&code))),
+      };
+      if let Some(language) = detected {
+        self.selected_language = language;
+      }
+    }
+
+    if self.selected_language != "None" {
+      self
+        .dict_metadata
+        .pick_language_by_name(self.selected_language.clone());
+      self
+        .dict_v4_metadata
+        .pick_language_by_name(&self.selected_language);
+    }
+  }
+
   pub fn on_start(&mut self) {
     self.state = State::Loading;
+    self.mode = self.settings.mode;
+    self.patcher_backend = self.settings.patcher_backend;
     self.pool.execute(is_df_running, Message::DfRunning);
     let saved_bin = self.settings.bin.clone();
     let selected_language = self.settings.selected_language.clone();
@@ -253,8 +446,15 @@ impl App {
         } else {
           scan_df().unwrap_or_else(|| std::env::current_dir().unwrap())
         };
-        let (hook_metadata, dict_metadata) = Cache::load_metadata();
-        (bin, selected_language, hook_metadata, dict_metadata)
+        let cached = Cache::load_metadata();
+        StartupData {
+          bin,
+          selected_language,
+          hook_metadata: cached.hook,
+          dict_metadata: cached.dict,
+          patcher_metadata: cached.patcher,
+          dict_v4_metadata: cached.dict_v4,
+        }
       },
       Message::StartupDataLoaded,
     );
@@ -309,12 +509,7 @@ impl App {
       },
       |app| {
         app.delete_hook_show = false;
-        app.remove_hook_data();
-        app.hook_checksum = app.local_hook_checksum().unwrap_or(0);
-        app.dict_checksum = app.local_dict_checksum().unwrap_or(0);
-        app
-          .toast
-          .success(t!("Localization files successfully deleted"));
+        app.delete_localization_files();
       },
     );
   }
@@ -348,34 +543,181 @@ impl App {
   }
 
   pub fn update_data(&mut self) {
-    std::fs::create_dir_all(self.bin.dir.join(PATH_DATA)).expect("Unable to create directory");
+    if !self.bin.valid {
+      return;
+    }
+
+    match self.mode {
+      TranslationMode::Hook => self.update_hook_mode(),
+      TranslationMode::Patch => self.update_patch_mode(),
+      TranslationMode::Hybrid => {}
+    }
+  }
+
+  fn update_hook_mode(&mut self) {
+    if std::fs::create_dir_all(self.bin.dir.join(PATH_DATA)).is_err() {
+      error!(self, t!("Unable to create dfint-data directory"));
+      return;
+    }
 
     let hook_manifest = self.hook_metadata.manifest.clone();
-    if hook_manifest.df == self.bin.checksum && hook_manifest.checksum != self.hook_checksum {
-      self.loading += 1;
-      let downloads = vec![
+    let dict_manifest = self.dict_metadata.manifest.clone();
+    let need_hook = hook_manifest.df == self.bin.checksum && hook_manifest.checksum != self.hook_checksum;
+    let need_dict = dict_manifest.checksum != self.dict_checksum && self.selected_language != "None";
+    let need_clean_patch = self.patch_files_present();
+
+    let hook_downloads = need_hook.then(|| {
+      vec![
         (hook_manifest.lib, self.bin.lib_path.clone()),
         (hook_manifest.config, self.bin.dir.join(PATH_CONFIG)),
         (hook_manifest.offsets, self.bin.dir.join(PATH_OFFSETS)),
         (hook_manifest.dfhooks, self.bin.dfhooks_path.clone()),
-      ];
+      ]
+    });
+    let dict_downloads = need_dict.then(|| {
+      vec![
+        (dict_manifest.csv, self.bin.dir.join(PATH_DICT)),
+        (dict_manifest.font, self.bin.dir.join(PATH_FONT)),
+        (dict_manifest.encoding, self.bin.dir.join(PATH_ENCODING)),
+      ]
+    });
+
+    if need_clean_patch {
+      let game_dir = self.bin.dir.clone();
+      let exe_backup = self.bin.backup_path();
+      let patch_id = self.bin.patch_id_path();
+      let preferred_backend = self.patcher_backend;
+      let has_ext_backups = self.external_backups_present;
+      self.loading += 1;
+      self.pool.execute(
+        move || {
+          clean_patch_artifacts(&game_dir, &exe_backup, &patch_id, has_ext_backups, preferred_backend)?;
+          if let Some(downloads) = hook_downloads {
+            batch_download_to_file(downloads)?;
+          }
+          if let Some(downloads) = dict_downloads {
+            batch_download_to_file(downloads)?;
+          }
+          Ok(())
+        },
+        Message::HookSwitchCompleted,
+      );
+      return;
+    }
+
+    if let Some(downloads) = hook_downloads {
+      self.loading += 1;
       self
         .pool
         .execute(move || batch_download_to_file(downloads), Message::HookUpdated);
     }
-
-    let dict_manifest = self.dict_metadata.manifest.clone();
-    if dict_manifest.checksum != self.dict_checksum && self.selected_language != "None" {
+    if let Some(downloads) = dict_downloads {
       self.loading += 1;
-      let downloads = vec![
-        (dict_manifest.csv, self.bin.dir.join(PATH_DICT)),
-        (dict_manifest.font, self.bin.dir.join(PATH_FONT)),
-        (dict_manifest.encoding, self.bin.dir.join(PATH_ENCODING)),
-      ];
       self
         .pool
         .execute(move || batch_download_to_file(downloads), Message::DictUpdated);
     }
+  }
+
+  fn update_patch_mode(&mut self) {
+    let patcher_manifest = self.patcher_metadata.manifest.clone();
+    let dict_manifest = self.dict_v4_metadata.manifest.clone();
+    if patcher_manifest.file_checksum == 0 || dict_manifest.checksum == 0 || self.selected_language == "None" {
+      return;
+    }
+
+    let backend = self.patcher_backend;
+    let game_dir = self.bin.dir.clone();
+    let exe_path = self.bin.path.clone();
+    let lib_path = self.bin.lib_path.clone();
+    let patcher_dest = patcher::patcher_path(&game_dir, backend);
+
+    let need_patcher = self.patcher_checksum != patcher_manifest.file_checksum || !patcher_dest.is_file();
+    let need_dict = self.dict_v4_checksum != dict_manifest.checksum;
+
+    let dict_downloads: Vec<(String, PathBuf)> = dict_manifest
+      .resource_pairs(&game_dir)
+      .into_iter()
+      .map(|(url, path)| (url.to_string(), path))
+      .collect();
+    let stale_dicts = dict_manifest.stale_optional_dict_paths(&game_dir);
+
+    self.loading += 1;
+    self.pool.execute(
+      move || {
+        std::fs::create_dir_all(game_dir.join(PATH_DATA))?;
+        remove_hook_specific_files(&game_dir, &lib_path);
+
+        if need_patcher {
+          batch_download_to_file(vec![(patcher_manifest.url.clone(), patcher_dest.clone())])?;
+          if backend == PatcherBackend::Cli {
+            patcher::ensure_executable_permissions(&patcher_dest)?;
+          }
+        }
+
+        if need_dict {
+          for stale in stale_dicts {
+            let _ = std::fs::remove_file(stale);
+          }
+          batch_download_to_file(dict_downloads)?;
+        }
+
+        patcher::restore_external_files(backend, &patcher_dest, &game_dir)?;
+
+        if dict_manifest.hardcoded_csv.is_some() {
+          patcher::patch_executable(backend, &patcher_dest, &exe_path, &game_dir.join(PATH_HARDCODED_DICT))?;
+        }
+
+        let objects = dict_manifest
+          .objects_csv
+          .as_ref()
+          .map(|_| game_dir.join(PATH_OBJECTS_DICT));
+        let lua = dict_manifest
+          .lua_csv
+          .as_ref()
+          .map(|_| game_dir.join(PATH_LUA_DICT));
+        let text_set = dict_manifest
+          .text_set_csv
+          .as_ref()
+          .map(|_| game_dir.join(PATH_TEXT_SET_DICT));
+        patcher::translate_external_files(
+          backend,
+          &patcher_dest,
+          &game_dir,
+          objects.as_deref(),
+          lua.as_deref(),
+          text_set.as_deref(),
+        )?;
+
+        Ok(())
+      },
+      Message::PatchUpdated,
+    );
+  }
+
+  pub fn delete_localization_files(&mut self) {
+    if !self.bin.valid {
+      return;
+    }
+
+    let game_dir = self.bin.dir.clone();
+    let exe_backup = self.bin.backup_path();
+    let patch_id = self.bin.patch_id_path();
+    let lib_path = self.bin.lib_path.clone();
+    let has_ext_backups = self.external_backups_present;
+    let preferred_backend = self.patcher_backend;
+
+    self.loading += 1;
+    self.pool.execute(
+      move || {
+        clean_patch_artifacts(&game_dir, &exe_backup, &patch_id, has_ext_backups, preferred_backend)?;
+        let _ = std::fs::write(game_dir.join(PATH_FONT), ORIGINAL_FONT);
+        let _ = std::fs::remove_file(lib_path);
+        let _ = std::fs::remove_dir_all(game_dir.join(PATH_DATA));
+        Ok(())
+      },
+      Message::LocalizationDeleted,
+    );
   }
 
   pub fn local_hook_checksum(&self) -> Result<u32> {
@@ -395,14 +737,106 @@ impl App {
     ])
   }
 
+  pub fn local_patcher_checksum(&self) -> Result<u32> {
+    if !self.bin.valid {
+      return Ok(0);
+    }
+    let path = patcher::patcher_path(&self.bin.dir, self.patcher_backend);
+    let Ok(bytes) = std::fs::read(path) else {
+      return Ok(0);
+    };
+    Ok(crc32fast::hash(&bytes))
+  }
+
+  pub fn local_dict_v4_checksum(&self) -> Result<u32> {
+    if !self.bin.valid {
+      return Ok(0);
+    }
+    self.dict_v4_metadata.manifest.local_checksum(&self.bin.dir)
+  }
+
   pub fn remove_old_data(&self) {
     let _ = std::fs::remove_file(self.bin.dir.join("dfint_launcher.exe"));
     let _ = std::fs::remove_dir_all(self.bin.dir.join("dfint_data"));
   }
+}
 
-  pub fn remove_hook_data(&self) {
-    let _ = std::fs::write(self.bin.dir.join(PATH_FONT), ORIGINAL_FONT);
-    let _ = std::fs::remove_file(self.bin.lib_path.clone());
-    let _ = std::fs::remove_dir_all(self.bin.dir.join("dfint-data"));
+fn system_language_code() -> String {
+  sys_locale::get_locale()
+    .unwrap_or_else(|| "en-US".to_string())
+    .split('-')
+    .next()
+    .unwrap_or("en")
+    .to_owned()
+}
+
+fn remove_hook_specific_files(game_dir: &Path, lib_path: &Path) {
+  let _ = std::fs::remove_file(lib_path);
+  let _ = std::fs::remove_file(game_dir.join(PATH_CONFIG));
+  let _ = std::fs::remove_file(game_dir.join(PATH_OFFSETS));
+  let _ = std::fs::remove_file(game_dir.join(PATH_DICT));
+}
+
+fn remove_patch_specific_files(game_dir: &Path) {
+  for rel in [
+    PATH_PATCHER_CLI,
+    PATH_PATCHER_LIB,
+    PATH_HARDCODED_DICT,
+    PATH_OBJECTS_DICT,
+    PATH_LUA_DICT,
+    PATH_TEXT_SET_DICT,
+    PATH_PATCHER_LOG,
+  ] {
+    let _ = std::fs::remove_file(game_dir.join(rel));
   }
+}
+
+fn clean_patch_artifacts(
+  game_dir: &Path,
+  exe_backup: &Path,
+  patch_id: &Path,
+  has_ext_backups: bool,
+  preferred_backend: PatcherBackend,
+) -> Result<()> {
+  let backups_exist = exe_backup.is_file() || patch_id.is_file() || has_ext_backups;
+  if backups_exist {
+    if let Some((backend, patcher_path)) = patcher::find_existing_patcher(game_dir, preferred_backend) {
+      patcher::clean(backend, &patcher_path, game_dir)?;
+    } else {
+      anyhow::bail!(
+        "Patch backup files exist, but no patcher binary or library was found in {}",
+        game_dir.join(PATH_DATA).display()
+      );
+    }
+  }
+  remove_patch_specific_files(game_dir);
+  Ok(())
+}
+
+/// Checks whether any `.bak` backup files produced by `translate_external_files` exist under `data/vanilla` or `data/init`.
+fn has_external_backups(game_dir: &Path) -> bool {
+  [game_dir.join("data/vanilla"), game_dir.join("data/init")]
+    .into_iter()
+    .any(|root| dir_has_backup_file(&root))
+}
+
+fn dir_has_backup_file(dir: &Path) -> bool {
+  let Ok(entries) = std::fs::read_dir(dir) else {
+    return false;
+  };
+  for entry in entries.flatten() {
+    let path = entry.path();
+    if path.is_dir() {
+      if dir_has_backup_file(&path) {
+        return true;
+      }
+    } else if path
+      .file_name()
+      .and_then(|name| name.to_str())
+      .is_some_and(|name| name.ends_with(".bak"))
+    {
+      return true;
+    }
+  }
+  false
 }
