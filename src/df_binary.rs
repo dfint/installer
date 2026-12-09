@@ -191,7 +191,7 @@ impl DfBinary {
   }
 
   /// Moves confirmed stale executable backup artifacts out of the game root without modifying `path`.
-  pub fn quarantine_stale_executable_backup(path: &Path) -> Result<bool> {
+  pub fn archive_stale_executable_backup(path: &Path) -> Result<bool> {
     if Self::read_patch_identity(path)?.is_none() {
       return Ok(false);
     }
@@ -207,15 +207,15 @@ impl DfBinary {
     let game_dir = path
       .parent()
       .context("Executable has no parent directory")?;
-    let quarantine_root = game_dir.join("dfint-stale-backups");
+    let archive_root = game_dir.join("dfint-stale-backups");
     let base_stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let quarantine_dir = unique_quarantine_dir(&quarantine_root, &base_stamp)?;
+    let archive_dir = unique_archive_dir(&archive_root, &base_stamp)?;
 
     let backup = Self::backup_path_for(path);
     if let Some(backup_name) = backup.file_name() {
-      match std::fs::rename(&backup, quarantine_dir.join(backup_name)) {
+      match std::fs::rename(&backup, archive_dir.join(backup_name)) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        result => result.with_context(|| format!("Quarantine {}", backup.display()))?,
+        result => result.with_context(|| format!("Archive {}", backup.display()))?,
       }
     }
 
@@ -223,8 +223,8 @@ impl DfBinary {
     let patch_id_name = patch_id
       .file_name()
       .context("Patch identity path has no filename")?;
-    std::fs::rename(&patch_id, quarantine_dir.join(patch_id_name))
-      .with_context(|| format!("Quarantine {}", patch_id.display()))?;
+    std::fs::rename(&patch_id, archive_dir.join(patch_id_name))
+      .with_context(|| format!("Archive {}", patch_id.display()))?;
     Ok(true)
   }
 
@@ -323,7 +323,7 @@ impl DfBinary {
   }
 }
 
-fn unique_quarantine_dir(root: &Path, base_stamp: &str) -> Result<PathBuf> {
+fn unique_archive_dir(root: &Path, base_stamp: &str) -> Result<PathBuf> {
   std::fs::create_dir_all(root).with_context(|| format!("Create {}", root.display()))?;
   for suffix in 0usize..1000 {
     let name = if suffix == 0 {
@@ -338,7 +338,7 @@ fn unique_quarantine_dir(root: &Path, base_stamp: &str) -> Result<PathBuf> {
       Err(err) => return Err(err).with_context(|| format!("Create {}", candidate.display())),
     }
   }
-  anyhow::bail!("Unable to allocate quarantine directory in {}", root.display())
+  anyhow::bail!("Unable to allocate archive directory in {}", root.display())
 }
 
 #[cfg(test)]
@@ -414,7 +414,7 @@ mod tests {
   }
 
   #[test]
-  fn quarantine_moves_only_confirmed_stale_executable_backups() {
+  fn archive_moves_only_confirmed_stale_executable_backups() {
     let game = tempfile::tempdir().unwrap();
     let exe = game.path().join("dwarfort");
     let backup = DfBinary::backup_path_for(&exe);
@@ -430,7 +430,7 @@ mod tests {
     std::fs::write(&patch_id, identity).unwrap();
 
     assert!(!DfBinary::new(exe.clone()).stale_executable_backup);
-    assert!(!DfBinary::quarantine_stale_executable_backup(&exe).unwrap());
+    assert!(!DfBinary::archive_stale_executable_backup(&exe).unwrap());
     assert!(backup.is_file());
     assert!(patch_id.is_file());
 
@@ -445,14 +445,14 @@ mod tests {
         .is_some_and(|msg| msg.contains("different game build"))
     );
 
-    assert!(DfBinary::quarantine_stale_executable_backup(&exe).unwrap());
+    assert!(DfBinary::archive_stale_executable_backup(&exe).unwrap());
     assert_eq!(std::fs::read(&exe).unwrap(), b"updated build");
     assert!(!backup.exists());
     assert!(!patch_id.exists());
     assert!(!DfBinary::new(exe).stale_executable_backup);
 
-    let quarantine_root = game.path().join("dfint-stale-backups");
-    let mut entries = std::fs::read_dir(&quarantine_root).unwrap();
+    let archive_root = game.path().join("dfint-stale-backups");
+    let mut entries = std::fs::read_dir(&archive_root).unwrap();
     let batch = entries.next().unwrap().unwrap().path();
     assert_eq!(std::fs::read(batch.join("dwarfort.bak")).unwrap(), b"original");
     assert!(batch.join("dwarfort.bak.patch-id").is_file());

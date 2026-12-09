@@ -387,7 +387,7 @@ impl App {
               self.patch_error = None;
               self
                 .toast
-                .success(t!("Stale backup quarantined and external files cleaned"));
+                .success(t!("Stale backup archived and external files cleaned"));
             }
             Err(err) => {
               self.report_io_or_error(t!("Unable to clean up stale backup"), err);
@@ -1142,7 +1142,7 @@ fn recover_stale_backup_and_clean_external(
   game_dir: &Path,
   preferred_backend: PatcherBackend,
 ) -> Result<()> {
-  DfBinary::quarantine_stale_executable_backup(exe_path)?;
+  DfBinary::archive_stale_executable_backup(exe_path)?;
   if has_external_backups(game_dir)? {
     patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
   }
@@ -1150,7 +1150,7 @@ fn recover_stale_backup_and_clean_external(
 }
 
 fn clean_patch_artifacts(exe_path: &Path, game_dir: &Path, preferred_backend: PatcherBackend) -> Result<()> {
-  DfBinary::quarantine_stale_executable_backup(exe_path)?;
+  DfBinary::archive_stale_executable_backup(exe_path)?;
   let patch_id = DfBinary::patch_id_path_for(exe_path);
   if patch_id.is_file() || has_external_backups(game_dir)? {
     patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
@@ -1468,7 +1468,7 @@ mod tests {
   }
 
   #[test]
-  fn stale_executable_backup_quarantine_unblocks_cleanup_without_touching_live_exe() {
+  fn stale_executable_backup_archive_unblocks_cleanup_without_touching_live_exe() {
     use sha2::{Digest, Sha256};
 
     let game = tempfile::tempdir().unwrap();
@@ -1486,14 +1486,14 @@ mod tests {
     let pending = game.path().join(PATH_PATCH_PENDING);
     std::fs::write(&pending, []).unwrap();
 
-    // Without external backups, recovery quarantines the stale executable backup and clears pending.
+    // Without external backups, recovery archives the stale executable backup and clears pending.
     recover_stale_backup_and_clean_external(&exe, game.path(), PatcherBackend::Cli).unwrap();
     assert_eq!(std::fs::read(&exe).unwrap(), b"updated build");
     assert!(!DfBinary::backup_path_for(&exe).exists());
     assert!(!DfBinary::patch_id_path_for(&exe).exists());
     assert!(!pending.exists());
 
-    // When external backups exist too, cleanup continues to the installed patcher after quarantining.
+    // When external backups exist too, cleanup continues to the installed patcher after archiving.
     let init = game.path().join("data/init");
     std::fs::create_dir_all(&init).unwrap();
     std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();

@@ -296,7 +296,7 @@ impl eframe::App for App {
             if self.bin.stale_executable_backup {
               ui.label("");
               ui.add_enabled_ui(self.loading == 0, |ui| {
-                if ui.button(t!("Quarantine stale backup")).clicked() {
+                if ui.button(t!("Archive stale backup")).clicked() {
                   self.recover_stale_executable_backup();
                 }
               });
