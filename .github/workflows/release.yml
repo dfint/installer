@@ -53,7 +53,7 @@ jobs:
         with:
           tag_name: ${{ env.VERSION }}
           draft: true
-          body_path: base-release-text.md
+          body_path: .github/release-notes-template.md
           generate_release_notes: true
           append_body: true
           files: |
