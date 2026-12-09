@@ -206,10 +206,11 @@ impl App {
     self.settings.patcher_backend = self.patcher_backend;
     if self.bin.valid {
       self.settings.bin = self.bin.path.clone();
-      self
-        .settings
-        .selected_language
-        .clone_from(&self.selected_language);
+      let language_to_save = self
+        .pending_saved_language
+        .as_ref()
+        .unwrap_or(&self.selected_language);
+      self.settings.selected_language.clone_from(language_to_save);
     }
     if self.settings.save().is_ok() && self.bin.valid {
       let _ = Cache {
@@ -249,6 +250,7 @@ impl App {
           match result {
             Ok(metadata) => {
               self.dict_metadata = metadata;
+              self.dict_metadata_live = true;
               self.sync_selected_language();
               self.refresh_local_state();
             }
@@ -284,6 +286,7 @@ impl App {
           match result {
             Ok(metadata) => {
               self.dict_v4_metadata = metadata;
+              self.dict_v4_metadata_live = true;
               self.sync_selected_language();
               self.refresh_local_state();
             }
@@ -375,6 +378,7 @@ impl App {
         }
         Message::StartupDataLoaded(data) => {
           self.bin = DfBinary::new(data.bin);
+          self.pending_saved_language = (data.selected_language != "None").then_some(data.selected_language.clone());
           self.selected_language = data.selected_language;
           self.hook_metadata = data.hook_metadata;
           self.dict_metadata = data.dict_metadata;
@@ -398,7 +402,10 @@ impl App {
           );
 
           self.dict_metadata_loading = true;
-          let dict_lang = self.selected_language.clone();
+          let dict_lang = self
+            .pending_saved_language
+            .clone()
+            .unwrap_or_else(|| self.selected_language.clone());
           self.pool.execute(
             move || DictMetadata::from_url(URL_DICT_MANIFEST, Some(dict_lang)),
             Message::DictMetadataLoaded,
@@ -420,7 +427,10 @@ impl App {
     self.patch_error = None;
     let checksum = self.bin.checksum;
     let backend = self.patcher_backend;
-    let selected_language = self.selected_language.clone();
+    let selected_language = self
+      .pending_saved_language
+      .clone()
+      .unwrap_or_else(|| self.selected_language.clone());
     self.patcher_metadata_loading = true;
     self.dict_v4_metadata_loading = true;
     self.pool.execute(
@@ -457,15 +467,16 @@ impl App {
     error!(self, msg.clone(), format!("{err:#}"));
   }
 
-  pub fn sync_selected_language(&mut self) {
-    let (known, supported) = match self.mode {
+  fn active_catalog_supports(&self, language: &str) -> (bool, bool, bool) {
+    match self.mode {
       TranslationMode::Patch => (
         !self.dict_v4_metadata.vec_manifests.is_empty(),
         self
           .dict_v4_metadata
           .vec_manifests
           .iter()
-          .any(|item| item.language == self.selected_language),
+          .any(|item| item.language == language),
+        self.dict_v4_metadata_live,
       ),
       TranslationMode::Hook | TranslationMode::Hybrid => (
         !self.dict_metadata.vec_manifests.is_empty(),
@@ -473,11 +484,31 @@ impl App {
           .dict_metadata
           .vec_manifests
           .iter()
-          .any(|item| item.language == self.selected_language),
+          .any(|item| item.language == language),
+        self.dict_metadata_live,
       ),
-    };
-    if known && !supported {
-      self.selected_language = "None".into();
+    }
+  }
+
+  pub fn sync_selected_language(&mut self) {
+    if let Some(saved) = self.pending_saved_language.clone() {
+      let (known, supported, live) = self.active_catalog_supports(&saved);
+      if supported {
+        self.selected_language = saved;
+        if live {
+          self.pending_saved_language = None;
+        }
+      } else if known {
+        if live {
+          self.pending_saved_language = None;
+        }
+        self.selected_language = "None".into();
+      }
+    } else {
+      let (known, supported, _) = self.active_catalog_supports(&self.selected_language);
+      if known && !supported {
+        self.selected_language = "None".into();
+      }
     }
 
     if self.selected_language == "None" {
@@ -1257,5 +1288,53 @@ mod tests {
     assert!(!app.compute_patch_applied());
     std::fs::remove_file(pending).unwrap();
     assert!(app.compute_patch_applied());
+  }
+
+  #[test]
+  fn cached_metadata_does_not_discard_saved_language() {
+    use crate::dict_v4_metadata::Manifest as V4Manifest;
+
+    let english = V4Manifest {
+      language: "English".into(),
+      code: Some("en".into()),
+      checksum: 1,
+      ..Default::default()
+    };
+    let french = V4Manifest {
+      language: "French".into(),
+      code: Some("fr".into()),
+      checksum: 2,
+      ..Default::default()
+    };
+
+    let mut app = App {
+      mode: TranslationMode::Patch,
+      pending_saved_language: Some("French".into()),
+      selected_language: "French".into(),
+      ..App::default()
+    };
+    app.dict_v4_metadata.vec_manifests = vec![english.clone()];
+    app.sync_selected_language();
+    assert_eq!(app.pending_saved_language.as_deref(), Some("French"));
+
+    // Live Hook metadata arriving while in Patch mode must not consume the saved preference.
+    app.dict_metadata_live = true;
+    app.sync_selected_language();
+    assert_eq!(app.pending_saved_language.as_deref(), Some("French"));
+
+    // Live Patch metadata containing French restores it and clears the pending preference.
+    app.dict_v4_metadata.vec_manifests = vec![english.clone(), french];
+    app.dict_v4_metadata_live = true;
+    app.sync_selected_language();
+    assert_eq!(app.selected_language, "French");
+    assert_eq!(app.dict_v4_metadata.manifest.language, "French");
+    assert_eq!(app.pending_saved_language, None);
+
+    // Live metadata genuinely missing the saved language clears the pending preference.
+    app.pending_saved_language = Some("Missing".into());
+    app.dict_v4_metadata.vec_manifests = vec![english];
+    app.sync_selected_language();
+    assert_eq!(app.pending_saved_language, None);
+    assert_ne!(app.selected_language, "Missing");
   }
 }

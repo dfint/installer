@@ -37,6 +37,7 @@ pub struct App {
   pub loading: u8,
   pub df_running: bool,
   pub selected_language: String,
+  pub pending_saved_language: Option<String>,
   pub ui_locale: String,
   pub mode: TranslationMode,
   pub patcher_backend: PatcherBackend,
@@ -48,6 +49,8 @@ pub struct App {
   pub dict_metadata_loading: bool,
   pub patcher_metadata_loading: bool,
   pub dict_v4_metadata_loading: bool,
+  pub dict_metadata_live: bool,
+  pub dict_v4_metadata_live: bool,
   pub hook_metadata: HookMetadata,
   pub dict_metadata: DictMetadata,
   pub patcher_metadata: PatcherMetadata,
@@ -78,6 +81,7 @@ impl Default for App {
       loading: 0,
       df_running: false,
       selected_language: "None".to_string(),
+      pending_saved_language: None,
       ui_locale: LOCALE.read().current_locale(),
       mode,
       patcher_backend,
@@ -89,6 +93,8 @@ impl Default for App {
       dict_metadata_loading: false,
       patcher_metadata_loading: false,
       dict_v4_metadata_loading: false,
+      dict_metadata_live: false,
+      dict_v4_metadata_live: false,
       hook_metadata: HookMetadata::default(),
       dict_metadata: DictMetadata::default(),
       patcher_metadata: PatcherMetadata::default(),
@@ -514,6 +520,7 @@ impl App {
                   .clicked()
                   && self.selected_language != "None"
                 {
+                  self.pending_saved_language = None;
                   self
                     .dict_metadata
                     .pick_language_by_name(self.selected_language.clone());
