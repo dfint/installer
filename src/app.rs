@@ -293,6 +293,15 @@ impl eframe::App for App {
           if let Some(diagnostic) = &self.bin.backup_diagnostic {
             ui.colored_label(COLOR_ERROR, diagnostic);
             ui.end_row();
+            if self.bin.stale_executable_backup {
+              ui.label("");
+              ui.add_enabled_ui(self.loading == 0, |ui| {
+                if ui.button(t!("Quarantine stale backup")).clicked() {
+                  self.recover_stale_executable_backup();
+                }
+              });
+              ui.end_row();
+            }
           }
           ui.label(t!("Mode"));
           ui.add_enabled_ui(self.loading == 0, |ui| {

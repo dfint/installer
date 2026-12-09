@@ -60,6 +60,7 @@ pub enum Message {
   DictUpdated(Result<()>),
   HookSwitchCompleted(Result<()>),
   PatchUpdated(Result<()>),
+  StaleBackupRecovered(Result<()>),
   LocalizationDeleted(Result<()>),
   StartupDataLoaded(StartupData),
   DfRunning(bool),
@@ -376,6 +377,24 @@ impl App {
           };
           self.loading -= 1;
         }
+        Message::StaleBackupRecovered(result) => {
+          if self.bin.valid {
+            self.bin = DfBinary::new(self.bin.path.clone());
+          }
+          self.refresh_local_state();
+          match result {
+            Ok(_) => {
+              self.patch_error = None;
+              self
+                .toast
+                .success(t!("Stale backup quarantined and external files cleaned"));
+            }
+            Err(err) => {
+              self.report_io_or_error(t!("Unable to clean up stale backup"), err);
+            }
+          }
+          self.loading -= 1;
+        }
         Message::StartupDataLoaded(data) => {
           self.bin = DfBinary::new(data.bin);
           self.pending_saved_language = (data.selected_language != "None").then_some(data.selected_language.clone());
@@ -602,10 +621,16 @@ impl App {
   }
 
   pub fn delete_hook_dialog(&mut self, ctx: &egui::Context) {
+    let prompt = if self.bin.stale_executable_backup {
+      let stale_note = t!("Stale executable backup will be moved to dfint-stale-backups without modifying the game.");
+      format!("{}\n\n{stale_note}", t!("Delete all localization files?"))
+    } else {
+      t!("Delete all localization files?")
+    };
     self.dialog(
       ctx,
       "delete_data",
-      t!("Delete all localization files?"),
+      prompt,
       |app| {
         app.delete_hook_show = false;
       },
@@ -699,8 +724,8 @@ impl App {
     });
 
     if need_clean_patch {
+      let exe_path = self.bin.path.clone();
       let game_dir = self.bin.dir.clone();
-      let patch_id = self.bin.patch_id_path();
       let preferred_backend = self.patcher_backend;
       let progress = self.report_progress(ProgressKind::Hook);
       self.loading += 1;
@@ -711,7 +736,7 @@ impl App {
           let dictionary =
             prepare_downloads(dict_downloads.unwrap_or_default(), &progress).context("Prepare Hook dictionary")?;
           progress(t!("Restoring original game files…"));
-          clean_patch_artifacts(&game_dir, &patch_id, preferred_backend)?;
+          clean_patch_artifacts(&exe_path, &game_dir, preferred_backend)?;
           for (path, bytes) in hook.iter().chain(&dictionary) {
             write_resource(path, bytes, &progress)?;
           }
@@ -909,20 +934,35 @@ impl App {
     );
   }
 
+  pub fn recover_stale_executable_backup(&mut self) {
+    if !self.bin.valid {
+      return;
+    }
+
+    let exe_path = self.bin.path.clone();
+    let game_dir = self.bin.dir.clone();
+    let preferred_backend = self.patcher_backend;
+    self.loading += 1;
+    self.pool.execute(
+      move || recover_stale_backup_and_clean_external(&exe_path, &game_dir, preferred_backend),
+      Message::StaleBackupRecovered,
+    );
+  }
+
   pub fn delete_localization_files(&mut self) {
     if !self.bin.valid {
       return;
     }
 
+    let exe_path = self.bin.path.clone();
     let game_dir = self.bin.dir.clone();
-    let patch_id = self.bin.patch_id_path();
     let lib_path = self.bin.lib_path.clone();
     let preferred_backend = self.patcher_backend;
 
     self.loading += 1;
     self.pool.execute(
       move || {
-        clean_patch_artifacts(&game_dir, &patch_id, preferred_backend)?;
+        clean_patch_artifacts(&exe_path, &game_dir, preferred_backend)?;
         let font_path = game_dir.join(PATH_FONT);
         std::fs::write(&font_path, ORIGINAL_FONT).with_context(|| format!("Restore {}", font_path.display()))?;
         remove_if_present(&lib_path)?;
@@ -1097,7 +1137,21 @@ fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
   Ok(())
 }
 
-fn clean_patch_artifacts(game_dir: &Path, patch_id: &Path, preferred_backend: PatcherBackend) -> Result<()> {
+fn recover_stale_backup_and_clean_external(
+  exe_path: &Path,
+  game_dir: &Path,
+  preferred_backend: PatcherBackend,
+) -> Result<()> {
+  DfBinary::quarantine_stale_executable_backup(exe_path)?;
+  if has_external_backups(game_dir)? {
+    patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
+  }
+  remove_if_present(&game_dir.join(PATH_PATCH_PENDING))
+}
+
+fn clean_patch_artifacts(exe_path: &Path, game_dir: &Path, preferred_backend: PatcherBackend) -> Result<()> {
+  DfBinary::quarantine_stale_executable_backup(exe_path)?;
+  let patch_id = DfBinary::patch_id_path_for(exe_path);
   if patch_id.is_file() || has_external_backups(game_dir)? {
     patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
   }
@@ -1380,13 +1434,13 @@ mod tests {
   #[test]
   fn clean_patch_artifacts_checks_external_backups_on_disk() {
     let game = tempfile::tempdir().unwrap();
-    let patch_id = game.path().join("dwarfort.bak.patch-id");
-    clean_patch_artifacts(game.path(), &patch_id, PatcherBackend::Cli).unwrap();
+    let exe = game.path().join("dwarfort");
+    clean_patch_artifacts(&exe, game.path(), PatcherBackend::Cli).unwrap();
 
     let init = game.path().join("data/init");
     std::fs::create_dir_all(&init).unwrap();
     std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
-    let error = clean_patch_artifacts(game.path(), &patch_id, PatcherBackend::Cli).unwrap_err();
+    let error = clean_patch_artifacts(&exe, game.path(), PatcherBackend::Cli).unwrap_err();
     assert!(format!("{error:#}").contains("no patcher was found"));
   }
 
@@ -1405,15 +1459,45 @@ mod tests {
 
     std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
     let scan_result = has_external_backups(game.path());
-    let clean_result = clean_patch_artifacts(
-      game.path(),
-      &game.path().join("dwarfort.bak.patch-id"),
-      PatcherBackend::Cli,
-    );
+    let clean_result = clean_patch_artifacts(&game.path().join("dwarfort"), game.path(), PatcherBackend::Cli);
     std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     assert!(scan_result.is_err());
     assert!(clean_result.is_err());
     assert!(patcher.is_file());
+  }
+
+  #[test]
+  fn stale_executable_backup_quarantine_unblocks_cleanup_without_touching_live_exe() {
+    use sha2::{Digest, Sha256};
+
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"updated build").unwrap();
+    std::fs::write(DfBinary::backup_path_for(&exe), b"old original").unwrap();
+    let identity = [
+      Sha256::digest(b"old original"),
+      Sha256::digest(b"old original"),
+      Sha256::digest(b"old patched"),
+    ]
+    .concat();
+    std::fs::write(DfBinary::patch_id_path_for(&exe), identity).unwrap();
+    std::fs::create_dir_all(game.path().join(PATH_DATA)).unwrap();
+    let pending = game.path().join(PATH_PATCH_PENDING);
+    std::fs::write(&pending, []).unwrap();
+
+    // Without external backups, recovery quarantines the stale executable backup and clears pending.
+    recover_stale_backup_and_clean_external(&exe, game.path(), PatcherBackend::Cli).unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), b"updated build");
+    assert!(!DfBinary::backup_path_for(&exe).exists());
+    assert!(!DfBinary::patch_id_path_for(&exe).exists());
+    assert!(!pending.exists());
+
+    // When external backups exist too, cleanup continues to the installed patcher after quarantining.
+    let init = game.path().join("data/init");
+    std::fs::create_dir_all(&init).unwrap();
+    std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
+    let error = clean_patch_artifacts(&exe, game.path(), PatcherBackend::Cli).unwrap_err();
+    assert!(format!("{error:#}").contains("no patcher was found"));
   }
 }
