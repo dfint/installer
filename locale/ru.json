@@ -70,8 +70,8 @@
   "Restoring the previous Hook…": "Восстановление прежнего хука…",
   "Downloading file": "Загрузка файла",
   "Writing file": "Запись файла",
-  "Archive stale backup": "Архивировать устаревшую резервную копию",
-  "Stale backup archived and external files cleaned": "Устаревшая резервная копия архивирована, внешние файлы очищены",
+  "Archive stale backup": "Убрать устаревшую резервную копию",
+  "Stale backup archived and external files cleaned": "Устаревшая резервная копия убрана, внешние файлы очищены",
   "Unable to clean up stale backup": "Не удалось очистить устаревшую резервную копию",
   "Stale executable backup will be moved to dfint-stale-backups without modifying the game.": "Устаревшая резервная копия исполняемого файла будет перенесена в dfint-stale-backups без изменения файлов игры."
 }
