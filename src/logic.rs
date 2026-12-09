@@ -123,7 +123,7 @@ impl App {
       return false;
     }
     if self.dict_v4_metadata.manifest.hardcoded_csv.is_some()
-      && (!self.bin.backup_path().is_file() || !self.bin.patch_id_path().is_file())
+      && !matches!(DfBinary::needs_executable_restore(&self.bin.path), Ok(true))
     {
       return false;
     }
@@ -1206,6 +1206,39 @@ mod tests {
     assert!(!app.compute_patch_applied());
     std::fs::write(exe, b"original").unwrap();
     assert!(app.compute_patch_applied());
+  }
+
+  #[test]
+  fn hardcoded_patch_requires_a_verified_patched_executable() {
+    use sha2::{Digest, Sha256};
+
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"patched").unwrap();
+    std::fs::write(DfBinary::backup_path_for(&exe), b"original").unwrap();
+    let identity = [
+      Sha256::digest(b"original"),
+      Sha256::digest(b"original"),
+      Sha256::digest(b"patched"),
+    ]
+    .concat();
+    std::fs::write(DfBinary::patch_id_path_for(&exe), identity).unwrap();
+
+    let mut app = App {
+      bin: DfBinary::new(exe.clone()),
+      ..App::default()
+    };
+    app.dict_v4_metadata.manifest.checksum = 42;
+    app.dict_v4_metadata.manifest.hardcoded_csv = Some("/h.csv".into());
+    assert!(app.compute_patch_applied());
+
+    // Simulate a game repair restoring the original executable while backups remain.
+    std::fs::write(&exe, b"original").unwrap();
+    assert!(!app.compute_patch_applied());
+
+    // Simulate a game update replacing the executable with a different build.
+    std::fs::write(&exe, b"new build").unwrap();
+    assert!(!app.compute_patch_applied());
   }
 
   #[test]
