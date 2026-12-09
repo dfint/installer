@@ -144,7 +144,7 @@ impl App {
 
   /// Refreshes local checksums and cached patch status flags from disk.
   pub fn refresh_local_state(&mut self) {
-    self.external_backups_present = self.bin.valid && has_external_backups(&self.bin.dir);
+    self.external_backups_present = self.bin.valid && has_external_backups(&self.bin.dir).unwrap_or(false);
     self.hook_checksum = self.local_hook_checksum().unwrap_or(0);
     self.dict_checksum = self.local_dict_checksum().unwrap_or(0);
     self.patcher_checksum = self.local_patcher_checksum().unwrap_or(0);
@@ -882,10 +882,10 @@ impl App {
           (Err(err), Some(snapshot)) => {
             progress(t!("Restoring the previous Hook…"));
             let patch_id = DfBinary::patch_id_path_for(&exe_path);
-            let cleanup = if patch_id.is_file() || has_external_backups(&game_dir) {
-              patcher::clean(backend, &patcher_dest, &game_dir)
-            } else {
-              Ok(())
+            let cleanup = match (patch_id.is_file(), has_external_backups(&game_dir)) {
+              (true, _) | (false, Ok(true)) => patcher::clean(backend, &patcher_dest, &game_dir),
+              (false, Ok(false)) => Ok(()),
+              (false, Err(scan_err)) => Err(scan_err),
             };
             let restored = restore_hook(snapshot);
             match (cleanup, restored) {
@@ -1098,27 +1098,35 @@ fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
 }
 
 fn clean_patch_artifacts(game_dir: &Path, patch_id: &Path, preferred_backend: PatcherBackend) -> Result<()> {
-  if patch_id.is_file() || has_external_backups(game_dir) {
+  if patch_id.is_file() || has_external_backups(game_dir)? {
     patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
   }
   remove_patch_specific_files(game_dir)
 }
 
 /// Uses the same sidecar and path scope as the patcher's clean operation.
-fn has_external_backups(game_dir: &Path) -> bool {
-  ["data/vanilla", "data/init"].into_iter().any(|tree| {
+fn has_external_backups(game_dir: &Path) -> Result<bool> {
+  for tree in ["data/vanilla", "data/init"] {
     let root = game_dir.join(tree);
-    dir_has_patch_identity(&root, &root, tree == "data/vanilla")
-  })
+    if dir_has_patch_identity(&root, &root, tree == "data/vanilla")? {
+      return Ok(true);
+    }
+  }
+  Ok(false)
 }
 
-fn dir_has_patch_identity(dir: &Path, root: &Path, includes_objects: bool) -> bool {
-  let Ok(entries) = std::fs::read_dir(dir) else {
-    return false;
+fn dir_has_patch_identity(dir: &Path, root: &Path, includes_objects: bool) -> Result<bool> {
+  let entries = match std::fs::read_dir(dir) {
+    Ok(entries) => entries,
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+    Err(err) => return Err(err).with_context(|| format!("Read {}", dir.display())),
   };
-  for entry in entries.flatten() {
-    let Ok(kind) = entry.file_type() else { continue };
+  for entry in entries {
+    let entry = entry.with_context(|| format!("Read entry in {}", dir.display()))?;
     let path = entry.path();
+    let kind = entry
+      .file_type()
+      .with_context(|| format!("Inspect {}", path.display()))?;
     if let Some(target) = entry
       .file_name()
       .to_str()
@@ -1126,7 +1134,7 @@ fn dir_has_patch_identity(dir: &Path, root: &Path, includes_objects: bool) -> bo
     {
       let target = target.to_ascii_lowercase();
       if target.ends_with(".lua") && target != "language.lua" {
-        return true;
+        return Ok(true);
       }
       if includes_objects && target.ends_with(".txt") {
         let mut parts = path
@@ -1140,15 +1148,15 @@ fn dir_has_patch_identity(dir: &Path, root: &Path, includes_objects: bool) -> bo
           && parts.next().is_some_and(|part| part == "objects")
           && parts.next().is_some()
         {
-          return true;
+          return Ok(true);
         }
       }
     }
-    if kind.is_dir() && dir_has_patch_identity(&path, root, includes_objects) {
-      return true;
+    if kind.is_dir() && dir_has_patch_identity(&path, root, includes_objects)? {
+      return Ok(true);
     }
   }
-  false
+  Ok(false)
 }
 
 #[cfg(test)]
@@ -1209,10 +1217,10 @@ mod tests {
     std::fs::write(init.join("local.lua.bak"), b"user backup").unwrap();
     std::fs::write(init.join("language.lua.bak.patch-id"), b"unmanaged file").unwrap();
     std::fs::write(init.join("local.txt.bak.patch-id"), b"unmanaged file").unwrap();
-    assert!(!has_external_backups(game.path()));
+    assert!(!has_external_backups(game.path()).unwrap());
 
     std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
-    assert!(has_external_backups(game.path()));
+    assert!(has_external_backups(game.path()).unwrap());
   }
 
   #[test]
@@ -1380,5 +1388,32 @@ mod tests {
     std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
     let error = clean_patch_artifacts(game.path(), &patch_id, PatcherBackend::Cli).unwrap_err();
     assert!(format!("{error:#}").contains("no patcher was found"));
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn unreadable_backup_tree_fails_instead_of_skipping_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let game = tempfile::tempdir().unwrap();
+    let init = game.path().join("data/init");
+    std::fs::create_dir_all(&init).unwrap();
+    std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
+    let patcher = game.path().join(PATH_PATCHER_CLI);
+    std::fs::create_dir_all(patcher.parent().unwrap()).unwrap();
+    std::fs::write(&patcher, b"patcher").unwrap();
+
+    std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let scan_result = has_external_backups(game.path());
+    let clean_result = clean_patch_artifacts(
+      game.path(),
+      &game.path().join("dwarfort.bak.patch-id"),
+      PatcherBackend::Cli,
+    );
+    std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(scan_result.is_err());
+    assert!(clean_result.is_err());
+    assert!(patcher.is_file());
   }
 }
