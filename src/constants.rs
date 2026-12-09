@@ -45,6 +45,7 @@ pub const PATH_PATCHER_CLI: &'static str = "dfint-data/df_translation_cli";
 pub const PATH_PATCHER_LIB: &'static str = "dfint-data/df_translation_library.dll";
 #[cfg(not(windows))]
 pub const PATH_PATCHER_LIB: &'static str = "dfint-data/libdf_translation_library.so";
+pub const PATH_PATCH_PENDING: &str = "dfint-data/patch.pending";
 pub const PATH_PATCHER_LOG: &'static str = "dfint-data/df-translation-library.log";
 
 pub const COLOR_UP_TO_DATE: Color32 = Color32::from_rgb(67, 160, 71);

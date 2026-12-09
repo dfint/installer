@@ -81,6 +81,7 @@ impl App {
   pub fn patch_files_present(&self) -> bool {
     self.bin.valid
       && (self.patch_backups_present()
+        || self.bin.dir.join(PATH_PATCH_PENDING).exists()
         || self.bin.dir.join(PATH_PATCHER_CLI).is_file()
         || self.bin.dir.join(PATH_PATCHER_LIB).is_file()
         || self.bin.dir.join(PATH_HARDCODED_DICT).is_file()
@@ -109,7 +110,8 @@ impl App {
 
   /// Returns whether the patch appears applied for the currently selected `dict_v4` manifest.
   pub fn compute_patch_applied(&self) -> bool {
-    if !self.bin.valid || self.dict_v4_metadata.manifest.checksum == 0 {
+    if !self.bin.valid || self.dict_v4_metadata.manifest.checksum == 0 || self.bin.dir.join(PATH_PATCH_PENDING).exists()
+    {
       return false;
     }
     if self.dict_v4_metadata.manifest.hardcoded_csv.is_some()
@@ -700,6 +702,8 @@ impl App {
       move || {
         let data_dir = game_dir.join(PATH_DATA);
         std::fs::create_dir_all(&data_dir).with_context(|| format!("Prepare {}", data_dir.display()))?;
+        let pending = game_dir.join(PATH_PATCH_PENDING);
+        std::fs::write(&pending, []).with_context(|| format!("Mark Patch pending at {}", pending.display()))?;
         remove_hook_specific_files(&game_dir, &lib_path).context("Remove Hook files")?;
 
         if need_patcher {
@@ -748,7 +752,7 @@ impl App {
         )
         .with_context(|| format!("Translate external files in {}", game_dir.display()))?;
 
-        Ok(())
+        remove_if_present(&pending)
       },
       Message::PatchUpdated,
     );
@@ -857,6 +861,7 @@ fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
     PATH_LUA_DICT,
     PATH_TEXT_SET_DICT,
     PATH_PATCHER_LOG,
+    PATH_PATCH_PENDING,
   ] {
     remove_if_present(&game_dir.join(rel))?;
   }
