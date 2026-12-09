@@ -55,5 +55,19 @@
   "Unable to fetch patcher metadata...": "Не удалось загрузить метаданные патчера...",
   "Patch translation updated": "Перевод в режиме патча обновлён",
   "Unable to delete localization files": "Не удалось удалить файлы локализации",
-  "Unable to create dfint-data directory": "Не удалось создать каталог dfint-data"
+  "Unable to create dfint-data directory": "Не удалось создать каталог dfint-data",
+  "Preparing update…": "Подготовка обновления…",
+  "Restoring original game files…": "Восстановление оригинальных файлов игры…",
+  "Verifying file": "Проверка файла",
+  "Verifying dictionary resources…": "Проверка файлов словаря…",
+  "Preparing to apply Patch…": "Подготовка к применению патча…",
+  "Checking the executable backup…": "Проверка резервной копии исполняемого файла…",
+  "Restoring original executable": "Восстановление оригинального исполняемого файла",
+  "Restoring original external files…": "Восстановление оригинальных внешних файлов…",
+  "Patching executable": "Патч исполняемого файла",
+  "Translating external files…": "Перевод внешних файлов…",
+  "Finishing Patch installation…": "Завершение установки патча…",
+  "Restoring the previous Hook…": "Восстановление прежнего хука…",
+  "Downloading file": "Загрузка файла",
+  "Writing file": "Запись файла"
 }

@@ -9,7 +9,7 @@ use crate::{
   df_binary::DfBinary,
   dict_metadata::DictMetadata,
   dict_v4_metadata::DictV4Metadata,
-  fetch::{batch_download_to_file, download_bytes, verify_checksum, write_atomic},
+  fetch::{download_bytes, verify_checksum, write_atomic},
   hook_metadata::HookMetadata,
   localization::{LOCALE, t},
   patcher,
@@ -43,7 +43,15 @@ pub struct StartupData {
   pub dict_v4_metadata: DictV4Metadata,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProgressKind {
+  Hook,
+  Dictionary,
+  Patch,
+}
+
 pub enum Message {
+  Progress(ProgressKind, String),
   HookMetadataLoaded(Result<HookMetadata>),
   DictMetadataLoaded(Result<DictMetadata>),
   PatcherMetadataLoaded(Result<PatcherMetadata>),
@@ -284,7 +292,11 @@ impl App {
             }
           }
         }
+        Message::Progress(kind, stage) => {
+          self.progress.insert(kind, stage);
+        }
         Message::HookUpdated(result) => {
+          self.progress.remove(&ProgressKind::Hook);
           match result {
             Ok(_) => {
               self.toast.success(t!("Hook updated"));
@@ -297,6 +309,7 @@ impl App {
           self.loading -= 1;
         }
         Message::DictUpdated(result) => {
+          self.progress.remove(&ProgressKind::Dictionary);
           match result {
             Ok(_) => {
               self.toast.success(t!("Dictionary updated"));
@@ -309,6 +322,7 @@ impl App {
           self.loading -= 1;
         }
         Message::HookSwitchCompleted(result) => {
+          self.progress.remove(&ProgressKind::Hook);
           match result {
             Ok(_) => {
               self.toast.success(t!("Hook updated"));
@@ -325,6 +339,7 @@ impl App {
           self.loading -= 1;
         }
         Message::PatchUpdated(result) => {
+          self.progress.remove(&ProgressKind::Patch);
           match result {
             Ok(_) => {
               self.toast.success(t!("Patch translation updated"));
@@ -606,6 +621,14 @@ impl App {
     }
   }
 
+  fn report_progress(&mut self, kind: ProgressKind) -> impl Fn(String) + use<> {
+    self.progress.insert(kind, t!("Preparing update…"));
+    let sender = self.pool.sender();
+    move |stage| {
+      let _ = sender.send(Message::Progress(kind, stage));
+    }
+  }
+
   fn update_hook_mode(&mut self) {
     if std::fs::create_dir_all(self.bin.dir.join(PATH_DATA)).is_err() {
       error!(self, t!("Unable to create dfint-data directory"));
@@ -645,14 +668,18 @@ impl App {
       let patch_id = self.bin.patch_id_path();
       let preferred_backend = self.patcher_backend;
       let has_ext_backups = self.external_backups_present;
+      let progress = self.report_progress(ProgressKind::Hook);
       self.loading += 1;
       self.pool.execute(
         move || {
-          let hook = prepare_downloads(hook_downloads.unwrap_or_default()).context("Prepare Hook resources")?;
-          let dictionary = prepare_downloads(dict_downloads.unwrap_or_default()).context("Prepare Hook dictionary")?;
+          let hook =
+            prepare_downloads(hook_downloads.unwrap_or_default(), &progress).context("Prepare Hook resources")?;
+          let dictionary =
+            prepare_downloads(dict_downloads.unwrap_or_default(), &progress).context("Prepare Hook dictionary")?;
+          progress(t!("Restoring original game files…"));
           clean_patch_artifacts(&game_dir, &patch_id, has_ext_backups, preferred_backend)?;
           for (path, bytes) in hook.iter().chain(&dictionary) {
-            write_atomic(path, bytes)?;
+            write_resource(path, bytes, &progress)?;
           }
           Ok(())
         },
@@ -662,16 +689,18 @@ impl App {
     }
 
     if let Some(downloads) = hook_downloads {
+      let progress = self.report_progress(ProgressKind::Hook);
       self.loading += 1;
       self
         .pool
-        .execute(move || batch_download_to_file(downloads), Message::HookUpdated);
+        .execute(move || install_downloads(downloads, &progress), Message::HookUpdated);
     }
     if let Some(downloads) = dict_downloads {
+      let progress = self.report_progress(ProgressKind::Dictionary);
       self.loading += 1;
       self
         .pool
-        .execute(move || batch_download_to_file(downloads), Message::DictUpdated);
+        .execute(move || install_downloads(downloads, &progress), Message::DictUpdated);
     }
   }
 
@@ -703,6 +732,7 @@ impl App {
       .map(|(url, path)| (url.to_string(), path))
       .collect();
     let stale_dicts = dict_manifest.stale_optional_dict_paths(&game_dir);
+    let progress = self.report_progress(ProgressKind::Patch);
 
     self.loading += 1;
     self.pool.execute(
@@ -710,7 +740,8 @@ impl App {
         let data_dir = game_dir.join(PATH_DATA);
         std::fs::create_dir_all(&data_dir).with_context(|| format!("Prepare {}", data_dir.display()))?;
         let new_patcher = if need_patcher {
-          let bytes = download_bytes(&patcher_manifest.url).context("Install patcher")?;
+          let bytes = download_resource(&patcher_manifest.url, &patcher_dest, &progress).context("Install patcher")?;
+          progress(file_stage(t!("Verifying file"), &patcher_dest));
           verify_checksum(patcher_manifest.file_checksum, crc32fast::hash(&bytes))
             .with_context(|| format!("Verify downloaded patcher {}", patcher_manifest.url))?;
           Some(bytes)
@@ -721,7 +752,8 @@ impl App {
         let mut shared_resources = Vec::new();
         let mut patch_resources = Vec::new();
         if need_dict {
-          let dictionary = prepare_downloads(dict_downloads).context("Prepare dictionary resources")?;
+          let dictionary = prepare_downloads(dict_downloads, &progress).context("Prepare dictionary resources")?;
+          progress(t!("Verifying dictionary resources…"));
           let mut crc = crc32fast::Hasher::new();
           for (_, bytes) in &dictionary {
             crc.update(bytes);
@@ -734,13 +766,14 @@ impl App {
           patch_resources = patch;
         }
 
+        progress(t!("Preparing to apply Patch…"));
         let hook_snapshot = preserve_hook
           .then(|| snapshot_hook(&game_dir, &lib_path))
           .transpose()?;
         let pending = game_dir.join(PATH_PATCH_PENDING);
         write_atomic(&pending, &[]).context("Mark Patch pending")?;
         if let Some(bytes) = new_patcher {
-          write_atomic(&patcher_dest, &bytes).context("Install patcher")?;
+          write_resource(&patcher_dest, &bytes, &progress).context("Install patcher")?;
           if backend == PatcherBackend::Cli {
             patcher::ensure_executable_permissions(&patcher_dest)
               .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))?;
@@ -748,24 +781,30 @@ impl App {
         }
         if need_dict {
           for (path, bytes) in &patch_resources {
-            write_atomic(path, bytes).context("Install dictionary resources")?;
+            write_resource(path, bytes, &progress).context("Install dictionary resources")?;
           }
         }
 
         let apply = || -> Result<()> {
+          if dict_manifest.hardcoded_csv.is_none() {
+            progress(t!("Checking the executable backup…"));
+          }
           if dict_manifest.hardcoded_csv.is_none()
             && DfBinary::needs_executable_restore(&exe_path)
               .with_context(|| format!("Check executable backup for {}", exe_path.display()))?
           {
+            progress(file_stage(t!("Restoring original executable"), &exe_path));
             patcher::restore_executable(backend, &patcher_dest, &exe_path)
               .with_context(|| format!("Restore original executable {}", exe_path.display()))?;
           }
 
+          progress(t!("Restoring original external files…"));
           patcher::restore_external_files(backend, &patcher_dest, &game_dir)
             .with_context(|| format!("Restore external files in {}", game_dir.display()))?;
 
           if dict_manifest.hardcoded_csv.is_some() {
             let dictionary = game_dir.join(PATH_HARDCODED_DICT);
+            progress(file_stage(t!("Patching executable"), &exe_path));
             patcher::patch_executable(backend, &patcher_dest, &exe_path, &dictionary)
               .with_context(|| format!("Patch {} using {}", exe_path.display(), dictionary.display()))?;
           }
@@ -782,6 +821,9 @@ impl App {
             .text_set_csv
             .as_ref()
             .map(|_| game_dir.join(PATH_TEXT_SET_DICT));
+          if objects.is_some() || lua.is_some() || text_set.is_some() {
+            progress(t!("Translating external files…"));
+          }
           patcher::translate_external_files(
             backend,
             &patcher_dest,
@@ -796,13 +838,15 @@ impl App {
             remove_if_present(stale).context("Remove stale dictionary")?;
           }
           for (path, bytes) in &shared_resources {
-            write_atomic(path, bytes).context("Install font or encoding")?;
+            write_resource(path, bytes, &progress).context("Install font or encoding")?;
           }
+          progress(t!("Finishing Patch installation…"));
           remove_hook_specific_files(&game_dir, &lib_path).context("Remove Hook files")?;
           remove_if_present(&pending)
         };
         match (apply(), hook_snapshot) {
           (Err(err), Some(snapshot)) => {
+            progress(t!("Restoring the previous Hook…"));
             let patch_id = DfBinary::patch_id_path_for(&exe_path);
             let cleanup = if patch_id.is_file() || has_external_backups(&game_dir) {
               patcher::clean(backend, &patcher_dest, &game_dir)
@@ -910,10 +954,36 @@ fn system_language_code() -> String {
     .to_owned()
 }
 
-fn prepare_downloads(items: Vec<(String, PathBuf)>) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+fn file_stage(label: String, path: &Path) -> String {
+  let filename = path.file_name().unwrap_or(path.as_os_str());
+  format!("{label} — {}", filename.to_string_lossy())
+}
+
+fn download_resource(url: &str, path: &Path, progress: &impl Fn(String)) -> Result<Vec<u8>> {
+  progress(file_stage(t!("Downloading file"), path));
+  download_bytes(url)
+}
+
+fn write_resource(path: &Path, bytes: &[u8], progress: &impl Fn(String)) -> Result<()> {
+  progress(file_stage(t!("Writing file"), path));
+  write_atomic(path, bytes)
+}
+
+fn install_downloads(items: Vec<(String, PathBuf)>, progress: &impl Fn(String)) -> Result<()> {
+  for (url, path) in items {
+    let bytes = download_resource(&url, &path, progress)?;
+    write_resource(&path, &bytes, progress)?;
+  }
+  Ok(())
+}
+
+fn prepare_downloads(items: Vec<(String, PathBuf)>, progress: &impl Fn(String)) -> Result<Vec<(PathBuf, Vec<u8>)>> {
   items
     .into_iter()
-    .map(|(url, path)| Ok((path, download_bytes(&url)?)))
+    .map(|(url, path)| {
+      let bytes = download_resource(&url, &path, progress)?;
+      Ok((path, bytes))
+    })
     .collect()
 }
 
@@ -1051,6 +1121,52 @@ fn dir_has_patch_identity(dir: &Path, root: &Path, includes_objects: bool) -> bo
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn progress_is_visible_until_its_worker_finishes() {
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"game executable").unwrap();
+    let mut app = App {
+      bin: DfBinary::new(exe),
+      state: State::Idle,
+      mode: TranslationMode::Hook,
+      loading: 2,
+      ..App::default()
+    };
+    let hook = app.report_progress(ProgressKind::Hook);
+    let dictionary = app.report_progress(ProgressKind::Dictionary);
+    hook("Loading dfhooks.so".into());
+    dictionary("Loading dictionary.csv".into());
+
+    let ctx = egui::Context::default();
+    let mut frame = eframe::Frame::_new_kittest();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720., 500.));
+    let mut output = ctx.run_ui(
+      egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
+      },
+      |ui| eframe::App::ui(&mut app, ui, &mut frame),
+    );
+    output.textures_delta.clear();
+    for label in ["Loading dfhooks.so", "Loading dictionary.csv"] {
+      assert!(output.shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, egui::Shape::Text(text)
+          if text.galley.job.text == label && clipped.clip_rect.intersects(text.visual_bounding_rect()))
+      }));
+    }
+
+    let sender = app.pool.sender();
+    sender.send(Message::HookUpdated(Ok(()))).unwrap();
+    app.update_state();
+    assert!(!app.progress.contains_key(&ProgressKind::Hook));
+    assert_eq!(app.progress[&ProgressKind::Dictionary], "Loading dictionary.csv");
+    sender.send(Message::DictUpdated(Ok(()))).unwrap();
+    app.update_state();
+    assert_eq!(app.loading, 0);
+    assert!(app.progress.is_empty());
+  }
 
   #[test]
   fn plain_backup_does_not_require_a_patcher() {

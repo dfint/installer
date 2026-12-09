@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use std::{
   io::Read,
-  path::PathBuf,
   sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -106,11 +105,4 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<()> {
     Ok(())
   };
   write().with_context(|| format!("Write {}", path.display()))
-}
-
-pub fn batch_download_to_file(items: Vec<(String, PathBuf)>) -> Result<()> {
-  for (url, file) in items {
-    write_atomic(&file, &download_bytes(&url)?)?;
-  }
-  Ok(())
 }

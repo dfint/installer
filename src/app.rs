@@ -1,7 +1,7 @@
 use eframe::egui::{
   Align, Button, CentralPanel, ComboBox, FontId, Grid, Image, Layout, Panel, Spinner, TextStyle, ThemePreference, Ui,
 };
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::{
   constants::*,
@@ -10,7 +10,7 @@ use crate::{
   dict_v4_metadata::DictV4Metadata,
   hook_metadata::HookMetadata,
   localization::{LOCALE, t},
-  logic::Message,
+  logic::{Message, ProgressKind},
   patcher_metadata::PatcherMetadata,
   settings::{PatcherBackend, Settings, TranslationMode},
   thread_pool::ThreadPool,
@@ -54,6 +54,7 @@ pub struct App {
   pub dict_v4_metadata: DictV4Metadata,
   pub patch_applied: bool,
   pub patch_error: Option<String>,
+  pub progress: BTreeMap<ProgressKind, String>,
   pub external_backups_present: bool,
   pub bin: DfBinary,
   pub state: State,
@@ -94,6 +95,7 @@ impl Default for App {
       dict_v4_metadata: DictV4Metadata::default(),
       patch_applied: false,
       patch_error: None,
+      progress: BTreeMap::new(),
       external_backups_present: false,
       bin: DfBinary::default(),
       state: State::Startup,
@@ -578,7 +580,10 @@ impl App {
       );
       ui.vertical_centered(|ui| {
         if self.loading > 0 {
-          ui.add(Spinner::new().size(40.));
+          ui.add(Spinner::new().size(if self.progress.is_empty() { 40. } else { 28. }));
+          for stage in self.progress.values() {
+            ui.colored_label(COLOR_LOADING, stage);
+          }
         } else {
           let button_text = if self.clean_installation() {
             t!("Install")

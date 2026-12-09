@@ -21,6 +21,10 @@ impl<T: Send + 'static> ThreadPool<T> {
     });
   }
 
+  pub fn sender(&self) -> Sender<T> {
+    self.tx.clone()
+  }
+
   pub fn poll(&self) -> TryIter<'_, T> {
     self.rx.try_iter()
   }
