@@ -572,7 +572,6 @@ impl App {
       t!("Delete all localization files?"),
       |app| {
         app.delete_hook_show = false;
-        app.selected_language = "English".to_string();
       },
       |app| {
         app.delete_hook_show = false;
