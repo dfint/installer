@@ -24,8 +24,14 @@ macro_rules! error {
   };
   ($self:ident, $l:expr, $e:expr) => {
     $self.toast.error($l);
-    std::fs::write(PATH_ERROR_FILE, format!("{:?}\n{}\n{}", chrono::Local::now(), $l, $e)).unwrap();
+    write_error_log(&format!("{}\n{}", $l, $e));
   };
+}
+
+fn write_error_log(message: &str) {
+  if let Err(err) = std::fs::write(PATH_ERROR_FILE, format!("{:?}\n{message}\n", chrono::Local::now())) {
+    eprintln!("Unable to write {PATH_ERROR_FILE}: {err}");
+  }
 }
 
 pub struct StartupData {
@@ -331,6 +337,7 @@ impl App {
                 .success(t!("Localization files successfully deleted"));
             }
             Err(err) => {
+              self.refresh_local_state();
               self.report_io_or_error(t!("Unable to delete localization files"), err);
             }
           };
@@ -402,9 +409,7 @@ impl App {
       PatcherBackend::Library => t!("Library"),
     };
     let message = format!("{backend}: {error:#}");
-    if let Err(err) = std::fs::write(PATH_ERROR_FILE, format!("{:?}\n{message}\n", chrono::Local::now())) {
-      eprintln!("Unable to write {PATH_ERROR_FILE}: {err}");
-    }
+    write_error_log(&message);
     self.patch_error = Some(message);
   }
 
@@ -419,7 +424,7 @@ impl App {
       true => t!("Permission denied, check if the directory and files are writable"),
       false => default_message,
     };
-    error!(self, msg.clone(), err.to_string());
+    error!(self, msg.clone(), format!("{err:#}"));
   }
 
   fn sync_selected_language(&mut self) {
@@ -736,9 +741,14 @@ impl App {
     self.pool.execute(
       move || {
         clean_patch_artifacts(&game_dir, &exe_backup, &patch_id, has_ext_backups, preferred_backend)?;
-        let _ = std::fs::write(game_dir.join(PATH_FONT), ORIGINAL_FONT);
-        let _ = std::fs::remove_file(lib_path);
-        let _ = std::fs::remove_dir_all(game_dir.join(PATH_DATA));
+        let font_path = game_dir.join(PATH_FONT);
+        std::fs::write(&font_path, ORIGINAL_FONT).with_context(|| format!("Restore {}", font_path.display()))?;
+        remove_if_present(&lib_path)?;
+        let data_dir = game_dir.join(PATH_DATA);
+        match std::fs::remove_dir_all(&data_dir) {
+          Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+          result => result.with_context(|| format!("Remove {}", data_dir.display()))?,
+        }
         Ok(())
       },
       Message::LocalizationDeleted,
@@ -810,7 +820,7 @@ fn remove_hook_specific_files(game_dir: &Path, lib_path: &Path) -> Result<()> {
   Ok(())
 }
 
-fn remove_patch_specific_files(game_dir: &Path) {
+fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
   for rel in [
     PATH_PATCHER_CLI,
     PATH_PATCHER_LIB,
@@ -820,8 +830,9 @@ fn remove_patch_specific_files(game_dir: &Path) {
     PATH_TEXT_SET_DICT,
     PATH_PATCHER_LOG,
   ] {
-    let _ = std::fs::remove_file(game_dir.join(rel));
+    remove_if_present(&game_dir.join(rel))?;
   }
+  Ok(())
 }
 
 fn clean_patch_artifacts(
@@ -842,8 +853,7 @@ fn clean_patch_artifacts(
       );
     }
   }
-  remove_patch_specific_files(game_dir);
-  Ok(())
+  remove_patch_specific_files(game_dir)
 }
 
 /// Checks whether any `.bak` backup files produced by `translate_external_files` exist under `data/vanilla` or `data/init`.
