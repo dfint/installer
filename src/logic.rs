@@ -512,12 +512,8 @@ impl App {
     }
 
     if self.selected_language == "None" {
-      let code = system_language_code();
-      let detected = match self.mode {
-        TranslationMode::Patch => self.dict_v4_metadata.pick_language_by_code(Some(&code)),
-        TranslationMode::Hook | TranslationMode::Hybrid => self.dict_metadata.pick_language_by_code(Some(code)),
-      };
-      if let Some(language) = detected {
+      let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".to_string());
+      if let Some(language) = self.pick_system_language(&locale) {
         self.selected_language = language;
       }
     }
@@ -528,6 +524,15 @@ impl App {
     self
       .dict_v4_metadata
       .pick_language_by_name(&self.selected_language);
+  }
+
+  fn pick_system_language(&mut self, locale: &str) -> Option<String> {
+    locale_candidates(locale)
+      .into_iter()
+      .find_map(|code| match self.mode {
+        TranslationMode::Patch => self.dict_v4_metadata.pick_language_by_code(Some(&code)),
+        TranslationMode::Hook | TranslationMode::Hybrid => self.dict_metadata.pick_language_by_code(Some(code)),
+      })
   }
 
   pub fn on_start(&mut self) {
@@ -975,13 +980,18 @@ impl App {
   }
 }
 
-fn system_language_code() -> String {
-  sys_locale::get_locale()
-    .unwrap_or_else(|| "en-US".to_string())
-    .split('-')
-    .next()
-    .unwrap_or("en")
-    .to_owned()
+fn locale_candidates(locale: &str) -> Vec<String> {
+  let normalized = locale.trim().replace('_', "-");
+  if normalized.is_empty() {
+    return vec!["en".to_owned()];
+  }
+  let mut candidates = vec![normalized.clone()];
+  if let Some((primary, _)) = normalized.split_once('-')
+    && !primary.is_empty()
+  {
+    candidates.push(primary.to_owned());
+  }
+  candidates
 }
 
 fn file_stage(label: String, path: &Path) -> String {
@@ -1336,5 +1346,33 @@ mod tests {
     app.sync_selected_language();
     assert_eq!(app.pending_saved_language, None);
     assert_ne!(app.selected_language, "Missing");
+  }
+
+  #[test]
+  fn system_locale_lookup_prefers_full_tag_before_primary_subtag() {
+    use crate::dict_v4_metadata::Manifest as V4Manifest;
+
+    let mut app = App {
+      mode: TranslationMode::Patch,
+      ..App::default()
+    };
+    app.dict_v4_metadata.vec_manifests = vec![
+      V4Manifest {
+        language: "English".into(),
+        code: Some("en".into()),
+        checksum: 1,
+        ..Default::default()
+      },
+      V4Manifest {
+        language: "Português (Brasil)".into(),
+        code: Some("pt-BR".into()),
+        checksum: 2,
+        ..Default::default()
+      },
+    ];
+
+    assert_eq!(app.pick_system_language("pt-BR").as_deref(), Some("Português (Brasil)"));
+    assert_eq!(app.pick_system_language("en-US").as_deref(), Some("English"));
+    assert_eq!(app.pick_system_language("fr-FR"), None);
   }
 }
