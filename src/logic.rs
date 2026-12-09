@@ -672,7 +672,11 @@ impl App {
   fn update_patch_mode(&mut self) {
     let patcher_manifest = self.patcher_metadata.manifest.clone();
     let dict_manifest = self.dict_v4_metadata.manifest.clone();
-    if patcher_manifest.file_checksum == 0 || dict_manifest.checksum == 0 || self.selected_language == "None" {
+    if self.bin.checksum == 0
+      || patcher_manifest.file_checksum == 0
+      || dict_manifest.checksum == 0
+      || self.selected_language == "None"
+    {
       return;
     }
 

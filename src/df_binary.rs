@@ -1,5 +1,5 @@
-use anyhow::Result;
 use exe::{PE, VecPE};
+use sha2::{Digest, Sha256};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ pub struct DfBinary {
   pub path: PathBuf,
   pub dir: PathBuf,
   pub checksum: u32,
+  pub backup_diagnostic: Option<String>,
   pub os: OS,
   pub version: String,
   pub steam: bool,
@@ -39,6 +40,7 @@ impl Default for DfBinary {
       path: std::env::current_dir().expect("Unable to locate current dir"),
       dir: std::env::current_dir().expect("Unable to locate current dir"),
       checksum: 0,
+      backup_diagnostic: None,
       os: OS::Windows,
       version: String::from("Unknown"),
       steam: false,
@@ -65,20 +67,30 @@ impl DfBinary {
     }
 
     let os = Self::os(&path);
-    let checksum = Self::checksum(&path, os);
-    if checksum.is_err() {
+    let Ok(data) = std::fs::read(&path) else {
       return Self::default();
-    }
+    };
+    let (checksum, backup_diagnostic) = match os {
+      OS::Windows => {
+        let Ok(pefile) = VecPE::from_disk_file(&path) else {
+          return Self::default();
+        };
+        let Ok(headers) = pefile.get_nt_headers_64() else {
+          return Self::default();
+        };
+        (headers.file_header.time_date_stamp, None)
+      }
+      OS::Linux => Self::linux_checksum(&path, &data),
+    };
     let parent = path.parent().expect("Unable to get parent dir");
-
-    let data = std::fs::read(&path).expect("Unable to read file");
     let version = Self::detect_df_version(&data);
     let steam_api = Self::detect_steam_api(&data);
 
     Self {
       path: path.clone(),
       dir: parent.to_path_buf(),
-      checksum: checksum.expect("err check above"),
+      checksum,
+      backup_diagnostic,
       os,
       version: version.unwrap_or_default(),
       steam: steam_api,
@@ -96,18 +108,41 @@ impl DfBinary {
     }
   }
 
-  fn checksum(path: &Path, os: OS) -> Result<u32> {
-    match os {
-      OS::Windows => {
-        let pefile = VecPE::from_disk_file(path)?;
-        Ok(pefile.get_nt_headers_64()?.file_header.time_date_stamp)
-      }
-      OS::Linux => {
-        let backup = Self::backup_path_for(path);
-        let target = if backup.is_file() { backup.as_path() } else { path };
-        let content = std::fs::read(target)?;
-        Ok(crc32fast::hash(&content))
-      }
+  fn linux_checksum(path: &Path, live: &[u8]) -> (u32, Option<String>) {
+    let identity_path = Self::append_suffix(path, ".bak.patch-id");
+    let identity = match std::fs::read(&identity_path) {
+      Ok(identity) => identity,
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (crc32fast::hash(live), None),
+      Err(err) => return (0, Some(format!("Read {}: {err}", identity_path.display()))),
+    };
+    // BackupManager writes SHA-256 digests for the original, previous and next images.
+    let digest = Sha256::digest(live);
+    let [original, previous, next] = identity.as_chunks::<32>().0 else {
+      return (0, Some(format!("Invalid patch identity {}", identity_path.display())));
+    };
+    if identity.len() != 96 {
+      return (0, Some(format!("Invalid patch identity {}", identity_path.display())));
+    }
+    if digest.as_slice() == original {
+      return (crc32fast::hash(live), None);
+    }
+    if digest.as_slice() != previous && digest.as_slice() != next {
+      return (
+        crc32fast::hash(live),
+        Some(format!(
+          "Patch identity {} belongs to a different game build",
+          identity_path.display()
+        )),
+      );
+    }
+    let backup = Self::backup_path_for(path);
+    match std::fs::read(&backup) {
+      Ok(data) if Sha256::digest(&data).as_slice() == original => (crc32fast::hash(&data), None),
+      Ok(_) => (
+        0,
+        Some(format!("Backup {} does not match the patch identity", backup.display())),
+      ),
+      Err(err) => (0, Some(format!("Read {}: {err}", backup.display()))),
     }
   }
 
@@ -210,7 +245,7 @@ mod tests {
   }
 
   #[test]
-  fn linux_checksum_prefers_backup_when_present() {
+  fn linux_checksum_requires_a_matching_patch_identity() {
     let nanos = std::time::SystemTime::now()
       .duration_since(std::time::UNIX_EPOCH)
       .unwrap()
@@ -218,18 +253,31 @@ mod tests {
     let dir = std::env::temp_dir().join(format!("dfint-installer-bin-{nanos}"));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("dwarfort");
-    let bak = dir.join("dwarfort.bak");
-    std::fs::write(&exe, b"patched").unwrap();
+    let backup = dir.join("dwarfort.bak");
+    std::fs::write(&backup, b"original").unwrap();
+    let live = b"patched";
+    assert_eq!(DfBinary::linux_checksum(&exe, live), (crc32fast::hash(live), None));
+
+    let identity = [
+      Sha256::digest(b"original"),
+      Sha256::digest(b"old patch"),
+      Sha256::digest(live),
+    ]
+    .concat();
+    std::fs::write(dir.join("dwarfort.bak.patch-id"), identity).unwrap();
     assert_eq!(
-      DfBinary::checksum(&exe, OS::Linux).unwrap(),
-      crc32fast::hash(b"patched")
+      DfBinary::linux_checksum(&exe, live),
+      (crc32fast::hash(b"original"), None)
     );
-    std::fs::write(&bak, b"original").unwrap();
-    assert_eq!(
-      DfBinary::checksum(&exe, OS::Linux).unwrap(),
-      crc32fast::hash(b"original")
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    let stale = DfBinary::linux_checksum(&exe, b"new build");
+    assert_eq!(stale.0, crc32fast::hash(b"new build"));
+    assert!(stale.1.unwrap().contains("different game build"));
+
+    std::fs::remove_file(backup).unwrap();
+    let missing = DfBinary::linux_checksum(&exe, live);
+    assert_eq!(missing.0, 0);
+    assert!(missing.1.unwrap().contains("dwarfort.bak"));
+    std::fs::remove_dir_all(dir).unwrap();
   }
 
   #[test]

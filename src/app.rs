@@ -282,6 +282,10 @@ impl eframe::App for App {
           ui.label(t!("Checksum"));
           ui.label(format!("{:x}", self.bin.checksum));
           ui.end_row();
+          if let Some(diagnostic) = &self.bin.backup_diagnostic {
+            ui.colored_label(COLOR_ERROR, diagnostic);
+            ui.end_row();
+          }
           ui.label(t!("Mode"));
           ui.add_enabled_ui(self.loading == 0, |ui| {
             ui.horizontal(|ui| {
@@ -554,7 +558,8 @@ impl App {
         need_hook || (need_dict && (!switching || supported))
       }
       TranslationMode::Patch => {
-        self.patcher_metadata.manifest.file_checksum != 0
+        self.bin.checksum != 0
+          && self.patcher_metadata.manifest.file_checksum != 0
           && self.dict_v4_metadata.manifest.checksum != 0
           && self.selected_language != "None"
           && (self.patcher_metadata.manifest.file_checksum != self.patcher_checksum
