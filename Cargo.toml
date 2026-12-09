@@ -42,4 +42,5 @@ sha2 = "0.9.9"
 static_init = "1.0.4"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.0", default-features = false, features = ["system"] }
+tempfile = "3.10.1"
 ureq = { version = "3.4.2", features = ["json"] }

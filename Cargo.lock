@@ -778,6 +778,7 @@ dependencies = [
  "static_init",
  "sys-locale",
  "sysinfo",
+ "tempfile",
  "ureq",
  "winres",
 ]

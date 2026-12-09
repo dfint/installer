@@ -9,7 +9,7 @@ use crate::{
   df_binary::DfBinary,
   dict_metadata::DictMetadata,
   dict_v4_metadata::DictV4Metadata,
-  fetch::batch_download_to_file,
+  fetch::{batch_download_to_file, download_bytes, verify_checksum, write_atomic},
   hook_metadata::HookMetadata,
   localization::{LOCALE, t},
   patcher,
@@ -707,7 +707,10 @@ impl App {
         remove_hook_specific_files(&game_dir, &lib_path).context("Remove Hook files")?;
 
         if need_patcher {
-          batch_download_to_file(vec![(patcher_manifest.url, patcher_dest.clone())]).context("Install patcher")?;
+          let bytes = download_bytes(&patcher_manifest.url).context("Install patcher")?;
+          verify_checksum(patcher_manifest.file_checksum, crc32fast::hash(&bytes))
+            .with_context(|| format!("Verify downloaded patcher {}", patcher_manifest.url))?;
+          write_atomic(&patcher_dest, &bytes).context("Install patcher")?;
           if backend == PatcherBackend::Cli {
             patcher::ensure_executable_permissions(&patcher_dest)
               .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))?;

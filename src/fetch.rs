@@ -76,15 +76,41 @@ pub fn fetch_bytes(path: &str) -> Result<Vec<u8>> {
   }
 }
 
-fn download_to_file(url: &str, file: &PathBuf) -> Result<()> {
-  let data = fetch::fetch_bytes(url).with_context(|| format!("Download {url}"))?;
-  std::fs::write(file, &data).with_context(|| format!("Write {}", file.display()))?;
+pub fn download_bytes(url: &str) -> Result<Vec<u8>> {
+  fetch::fetch_bytes(url).with_context(|| format!("Download {url}"))
+}
+
+pub fn verify_checksum(expected: u32, actual: u32) -> Result<()> {
+  anyhow::ensure!(
+    actual == expected,
+    "CRC32 mismatch (expected {expected:08x}, got {actual:08x})"
+  );
   Ok(())
+}
+
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<()> {
+  use std::io::Write;
+
+  let write = || -> Result<()> {
+    let parent = path
+      .parent()
+      .context("Destination has no parent directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(data)?;
+    match std::fs::metadata(path) {
+      Ok(metadata) => file.as_file().set_permissions(metadata.permissions())?,
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+      Err(err) => return Err(err.into()),
+    }
+    file.persist(path)?;
+    Ok(())
+  };
+  write().with_context(|| format!("Write {}", path.display()))
 }
 
 pub fn batch_download_to_file(items: Vec<(String, PathBuf)>) -> Result<()> {
   for (url, file) in items {
-    download_to_file(&url, &file)?;
+    write_atomic(&file, &download_bytes(&url)?)?;
   }
   Ok(())
 }
