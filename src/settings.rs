@@ -4,12 +4,31 @@ use std::path::PathBuf;
 
 use crate::constants::{PATH_CACHE_FILE, PATH_SETTINGS_FILE};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranslationMode {
+  #[default]
+  Hook,
+  Patch,
+  Hybrid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatcherBackend {
+  #[default]
+  Cli,
+  Library,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
   pub bin: PathBuf,
   pub selected_language: String,
   pub theme: String,
+  pub mode: TranslationMode,
+  pub patcher_backend: PatcherBackend,
 }
 
 impl Default for Settings {
@@ -18,6 +37,8 @@ impl Default for Settings {
       bin: PathBuf::new(),
       selected_language: "None".into(),
       theme: "system".into(),
+      mode: TranslationMode::default(),
+      patcher_backend: PatcherBackend::default(),
     }
   }
 }
@@ -45,5 +66,38 @@ impl Settings {
       "dark" => ThemePreference::Dark,
       _ => ThemePreference::System,
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn settings_defaults_new_fields_for_legacy_json() {
+    let legacy = r#"{"bin":"dwarfort","selected_language":"Russian","theme":"dark"}"#;
+    let settings: Settings = serde_json::from_str(legacy).unwrap();
+    assert_eq!(settings.mode, TranslationMode::Hook);
+    assert_eq!(settings.patcher_backend, PatcherBackend::Cli);
+  }
+
+  #[test]
+  fn settings_round_trips_mode_and_patcher_backend() {
+    let settings = Settings {
+      mode: TranslationMode::Patch,
+      patcher_backend: PatcherBackend::Library,
+      ..Default::default()
+    };
+    let json = serde_json::to_string(&settings).unwrap();
+    let parsed: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed.mode, TranslationMode::Patch);
+    assert_eq!(parsed.patcher_backend, PatcherBackend::Library);
+
+    let hybrid = Settings {
+      mode: TranslationMode::Hybrid,
+      ..Default::default()
+    };
+    let parsed_hybrid: Settings = serde_json::from_str(&serde_json::to_string(&hybrid).unwrap()).unwrap();
+    assert_eq!(parsed_hybrid.mode, TranslationMode::Hybrid);
   }
 }

@@ -768,6 +768,7 @@ dependencies = [
  "env_logger",
  "exe",
  "include_dir",
+ "libloading",
  "memchr",
  "rfd",
  "serde",

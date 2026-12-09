@@ -33,6 +33,7 @@ env_logger = { version = "0.11.11", default-features = false }
 exe = "0.5.7"
 rfd = "0.17.2"
 include_dir = "0.7.4"
+libloading = "0.8"
 memchr = "2"
 serde = "1.0.229"
 serde_derive = "1.0.229"
