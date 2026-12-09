@@ -27,6 +27,8 @@ pub struct Settings {
   pub bin: PathBuf,
   pub selected_language: String,
   pub theme: String,
+  // Settings from before mode selection used Hook.
+  #[serde(default)]
   pub mode: TranslationMode,
   pub patcher_backend: PatcherBackend,
 }
@@ -37,7 +39,7 @@ impl Default for Settings {
       bin: PathBuf::new(),
       selected_language: "None".into(),
       theme: "system".into(),
-      mode: TranslationMode::default(),
+      mode: TranslationMode::Patch,
       patcher_backend: PatcherBackend::default(),
     }
   }
@@ -74,6 +76,11 @@ mod tests {
   use super::*;
 
   #[test]
+  fn first_launch_defaults_to_patch() {
+    assert_eq!(Settings::default().mode, TranslationMode::Patch);
+  }
+
+  #[test]
   fn settings_defaults_new_fields_for_legacy_json() {
     let legacy = r#"{"bin":"dwarfort","selected_language":"Russian","theme":"dark"}"#;
     let settings: Settings = serde_json::from_str(legacy).unwrap();
@@ -99,5 +106,12 @@ mod tests {
     };
     let parsed_hybrid: Settings = serde_json::from_str(&serde_json::to_string(&hybrid).unwrap()).unwrap();
     assert_eq!(parsed_hybrid.mode, TranslationMode::Hybrid);
+
+    let hook = Settings {
+      mode: TranslationMode::Hook,
+      ..Default::default()
+    };
+    let parsed_hook: Settings = serde_json::from_str(&serde_json::to_string(&hook).unwrap()).unwrap();
+    assert_eq!(parsed_hook.mode, TranslationMode::Hook);
   }
 }
