@@ -702,7 +702,6 @@ impl App {
       let game_dir = self.bin.dir.clone();
       let patch_id = self.bin.patch_id_path();
       let preferred_backend = self.patcher_backend;
-      let has_ext_backups = self.external_backups_present;
       let progress = self.report_progress(ProgressKind::Hook);
       self.loading += 1;
       self.pool.execute(
@@ -712,7 +711,7 @@ impl App {
           let dictionary =
             prepare_downloads(dict_downloads.unwrap_or_default(), &progress).context("Prepare Hook dictionary")?;
           progress(t!("Restoring original game files…"));
-          clean_patch_artifacts(&game_dir, &patch_id, has_ext_backups, preferred_backend)?;
+          clean_patch_artifacts(&game_dir, &patch_id, preferred_backend)?;
           for (path, bytes) in hook.iter().chain(&dictionary) {
             write_resource(path, bytes, &progress)?;
           }
@@ -918,13 +917,12 @@ impl App {
     let game_dir = self.bin.dir.clone();
     let patch_id = self.bin.patch_id_path();
     let lib_path = self.bin.lib_path.clone();
-    let has_ext_backups = self.external_backups_present;
     let preferred_backend = self.patcher_backend;
 
     self.loading += 1;
     self.pool.execute(
       move || {
-        clean_patch_artifacts(&game_dir, &patch_id, has_ext_backups, preferred_backend)?;
+        clean_patch_artifacts(&game_dir, &patch_id, preferred_backend)?;
         let font_path = game_dir.join(PATH_FONT);
         std::fs::write(&font_path, ORIGINAL_FONT).with_context(|| format!("Restore {}", font_path.display()))?;
         remove_if_present(&lib_path)?;
@@ -1099,13 +1097,8 @@ fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
   Ok(())
 }
 
-fn clean_patch_artifacts(
-  game_dir: &Path,
-  patch_id: &Path,
-  has_ext_backups: bool,
-  preferred_backend: PatcherBackend,
-) -> Result<()> {
-  if patch_id.is_file() || has_ext_backups {
+fn clean_patch_artifacts(game_dir: &Path, patch_id: &Path, preferred_backend: PatcherBackend) -> Result<()> {
+  if patch_id.is_file() || has_external_backups(game_dir) {
     patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
   }
   remove_patch_specific_files(game_dir)
@@ -1374,5 +1367,18 @@ mod tests {
     assert_eq!(app.pick_system_language("pt-BR").as_deref(), Some("Português (Brasil)"));
     assert_eq!(app.pick_system_language("en-US").as_deref(), Some("English"));
     assert_eq!(app.pick_system_language("fr-FR"), None);
+  }
+
+  #[test]
+  fn clean_patch_artifacts_checks_external_backups_on_disk() {
+    let game = tempfile::tempdir().unwrap();
+    let patch_id = game.path().join("dwarfort.bak.patch-id");
+    clean_patch_artifacts(game.path(), &patch_id, PatcherBackend::Cli).unwrap();
+
+    let init = game.path().join("data/init");
+    std::fs::create_dir_all(&init).unwrap();
+    std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
+    let error = clean_patch_artifacts(game.path(), &patch_id, PatcherBackend::Cli).unwrap_err();
+    assert!(format!("{error:#}").contains("no patcher was found"));
   }
 }
