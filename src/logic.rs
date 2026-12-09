@@ -101,6 +101,13 @@ impl App {
     std::fs::read(self.bin.dir.join(PATH_FONT)).is_ok_and(|font| crc32fast::hash(&font) != ORIGINAL_FONT_CHECKSUM)
   }
 
+  pub fn hook_supported(&self) -> bool {
+    self.bin.valid
+      && self.bin.checksum != 0
+      && self.hook_metadata.manifest.df == self.bin.checksum
+      && self.hook_metadata.manifest.checksum != 0
+  }
+
   /// Returns whether the patch appears applied for the currently selected `dict_v4` manifest.
   pub fn compute_patch_applied(&self) -> bool {
     if !self.bin.valid || self.dict_v4_metadata.manifest.checksum == 0 {
@@ -304,6 +311,7 @@ impl App {
               self.refresh_local_state();
             }
             Err(err) => {
+              self.refresh_local_state();
               self.report_io_or_error(t!("Unable to update hook..."), err);
             }
           };
@@ -599,9 +607,14 @@ impl App {
 
     let hook_manifest = self.hook_metadata.manifest.clone();
     let dict_manifest = self.dict_metadata.manifest.clone();
-    let need_hook = hook_manifest.df == self.bin.checksum && hook_manifest.checksum != self.hook_checksum;
+    let hook_supported = self.hook_supported();
+    let need_hook = hook_supported && hook_manifest.checksum != self.hook_checksum;
     let need_dict = dict_manifest.checksum != self.dict_checksum && self.selected_language != "None";
     let need_clean_patch = self.patch_files_present();
+    if need_clean_patch && !hook_supported {
+      error!(self, t!("This DF version is not supported"));
+      return;
+    }
 
     let hook_downloads = need_hook.then(|| {
       vec![

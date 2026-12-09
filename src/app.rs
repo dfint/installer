@@ -109,7 +109,14 @@ impl eframe::App for App {
     self.update_state();
     // close event
     if ctx.input(|i| i.viewport().close_requested()) {
-      self.on_close();
+      if self.loading > 0 {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self
+          .toast
+          .info(t!("Wait for the current operation to finish before closing."));
+      } else {
+        self.on_close();
+      }
     }
     // guards
     if self.df_running {
@@ -538,9 +545,13 @@ impl App {
   fn render_action_button(&mut self, ui: &mut Ui) {
     let action_needed = match self.mode {
       TranslationMode::Hook => {
-        (self.hook_metadata.manifest.df == self.bin.checksum
-          && (self.hook_metadata.manifest.checksum != self.hook_checksum || self.patch_files_present()))
-          || (self.dict_metadata.manifest.checksum != self.dict_checksum && self.selected_language != "None")
+        let switching = self.patch_files_present();
+        let supported = self.hook_supported();
+        let need_hook = supported && (switching || self.hook_metadata.manifest.checksum != self.hook_checksum);
+        let need_dict = self.dict_metadata.manifest.checksum != 0
+          && self.dict_metadata.manifest.checksum != self.dict_checksum
+          && self.selected_language != "None";
+        need_hook || (need_dict && (!switching || supported))
       }
       TranslationMode::Patch => {
         self.patcher_metadata.manifest.file_checksum != 0
