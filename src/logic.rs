@@ -1032,3 +1032,41 @@ fn dir_has_patch_identity(dir: &Path, root: &Path, includes_objects: bool) -> bo
   }
   false
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn plain_backup_does_not_require_a_patcher() {
+    let game = tempfile::tempdir().unwrap();
+    let init = game.path().join("data/init");
+    std::fs::create_dir_all(&init).unwrap();
+    std::fs::write(init.join("local.lua.bak"), b"user backup").unwrap();
+    std::fs::write(init.join("language.lua.bak.patch-id"), b"unmanaged file").unwrap();
+    std::fs::write(init.join("local.txt.bak.patch-id"), b"unmanaged file").unwrap();
+    assert!(!has_external_backups(game.path()));
+
+    std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
+    assert!(has_external_backups(game.path()));
+  }
+
+  #[test]
+  fn incomplete_patch_stays_retryable_after_startup() {
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"game executable").unwrap();
+    std::fs::create_dir_all(game.path().join(PATH_DATA)).unwrap();
+    let pending = game.path().join(PATH_PATCH_PENDING);
+    std::fs::write(&pending, []).unwrap();
+
+    let mut app = App {
+      bin: DfBinary::new(exe),
+      ..App::default()
+    };
+    app.dict_v4_metadata.manifest.checksum = 42;
+    assert!(!app.compute_patch_applied());
+    std::fs::remove_file(pending).unwrap();
+    assert!(app.compute_patch_applied());
+  }
+}

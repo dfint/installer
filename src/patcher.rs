@@ -321,6 +321,23 @@ mod tests {
     );
   }
 
+  #[cfg(unix)]
+  #[test]
+  fn cleanup_falls_back_only_before_a_backend_starts() {
+    let game = tempfile::tempdir().unwrap();
+    let cli = patcher_path(game.path(), PatcherBackend::Cli);
+    let library = patcher_path(game.path(), PatcherBackend::Library);
+    std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    std::fs::write(&library, b"not a shared library").unwrap();
+    std::fs::write(&cli, b"#!/bin/sh\n[ \"$1\" = clean ]\n").unwrap();
+    clean_with_installed_patcher(game.path(), PatcherBackend::Library).unwrap();
+
+    std::fs::write(cli, b"#!/bin/sh\nexit 7\n").unwrap();
+    let error = clean_with_installed_patcher(game.path(), PatcherBackend::Cli).unwrap_err();
+    assert!(!error.is::<PatcherStartError>());
+    assert!(format!("{error:#}").contains("exit status: 7"));
+  }
+
   #[test]
   fn path_to_cstring_and_optional_ptr_handle_none() {
     let cstr = path_to_cstring(Path::new("dfint-data/hardcoded.csv")).unwrap();
