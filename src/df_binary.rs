@@ -1,3 +1,4 @@
+use anyhow::{Context, Result, ensure};
 use exe::{PE, VecPE};
 use sha2::{Digest, Sha256};
 
@@ -108,21 +109,33 @@ impl DfBinary {
     }
   }
 
-  fn linux_checksum(path: &Path, live: &[u8]) -> (u32, Option<String>) {
+  // BackupManager writes SHA-256 digests for the original, previous and next images.
+  fn read_patch_identity(path: &Path) -> Result<Option<[[u8; 32]; 3]>> {
     let identity_path = Self::patch_id_path_for(path);
     let identity = match std::fs::read(&identity_path) {
       Ok(identity) => identity,
-      Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (crc32fast::hash(live), None),
-      Err(err) => return (0, Some(format!("Read {}: {err}", identity_path.display()))),
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(err) => return Err(err).with_context(|| format!("Read {}", identity_path.display())),
     };
-    // BackupManager writes SHA-256 digests for the original, previous and next images.
-    let digest = Sha256::digest(live);
-    let [original, previous, next] = identity.as_chunks::<32>().0 else {
-      return (0, Some(format!("Invalid patch identity {}", identity_path.display())));
-    };
-    if identity.len() != 96 {
-      return (0, Some(format!("Invalid patch identity {}", identity_path.display())));
+    ensure!(
+      identity.len() == 96,
+      "Invalid patch identity {}",
+      identity_path.display()
+    );
+    let mut digests = [[0; 32]; 3];
+    for (digest, bytes) in digests.iter_mut().zip(identity.chunks_exact(32)) {
+      digest.copy_from_slice(bytes);
     }
+    Ok(Some(digests))
+  }
+
+  fn linux_checksum(path: &Path, live: &[u8]) -> (u32, Option<String>) {
+    let [original, previous, next] = match Self::read_patch_identity(path) {
+      Ok(Some(identity)) => identity,
+      Ok(None) => return (crc32fast::hash(live), None),
+      Err(err) => return (0, Some(format!("{err:#}"))),
+    };
+    let digest = Sha256::digest(live);
     if digest.as_slice() == original {
       return (crc32fast::hash(live), None);
     }
@@ -131,7 +144,7 @@ impl DfBinary {
         crc32fast::hash(live),
         Some(format!(
           "Patch identity {} belongs to a different game build",
-          identity_path.display()
+          Self::patch_id_path_for(path).display()
         )),
       );
     }
@@ -144,6 +157,31 @@ impl DfBinary {
       ),
       Err(err) => (0, Some(format!("Read {}: {err}", backup.display()))),
     }
+  }
+
+  /// Returns whether a managed patch must be restored and validates the backup before it can be used.
+  pub fn needs_executable_restore(path: &Path) -> Result<bool> {
+    let Some([original, previous, next]) = Self::read_patch_identity(path)? else {
+      return Ok(false);
+    };
+    let live = std::fs::read(path).with_context(|| format!("Read {}", path.display()))?;
+    let digest = Sha256::digest(&live);
+    if digest.as_slice() == original {
+      return Ok(false);
+    }
+    ensure!(
+      digest.as_slice() == previous || digest.as_slice() == next,
+      "Patch identity {} belongs to a different game build",
+      Self::patch_id_path_for(path).display()
+    );
+    let backup = Self::backup_path_for(path);
+    let data = std::fs::read(&backup).with_context(|| format!("Read {}", backup.display()))?;
+    ensure!(
+      Sha256::digest(&data).as_slice() == original,
+      "Backup {} does not match the patch identity",
+      backup.display()
+    );
+    Ok(true)
   }
 
   pub fn backup_path_for(path: &Path) -> PathBuf {
@@ -276,6 +314,14 @@ mod tests {
     let stale = DfBinary::linux_checksum(&exe, b"new build");
     assert_eq!(stale.0, crc32fast::hash(b"new build"));
     assert!(stale.1.unwrap().contains("different game build"));
+    std::fs::write(&exe, live).unwrap();
+    assert!(DfBinary::needs_executable_restore(&exe).unwrap());
+    std::fs::write(&backup, b"unrelated backup").unwrap();
+    assert!(DfBinary::needs_executable_restore(&exe).is_err());
+    std::fs::write(&exe, b"original").unwrap();
+    assert!(!DfBinary::needs_executable_restore(&exe).unwrap());
+    std::fs::write(&exe, b"new build").unwrap();
+    assert!(DfBinary::needs_executable_restore(&exe).is_err());
 
     std::fs::remove_file(backup).unwrap();
     let missing = DfBinary::linux_checksum(&exe, live);

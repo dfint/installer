@@ -119,6 +119,12 @@ impl App {
     {
       return false;
     }
+    if self.dict_v4_metadata.manifest.hardcoded_csv.is_none()
+      && (!matches!(DfBinary::needs_executable_restore(&self.bin.path), Ok(false))
+        || self.bin.dir.join(PATH_HARDCODED_DICT).exists())
+    {
+      return false;
+    }
     let has_external_dicts = self.dict_v4_metadata.manifest.objects_csv.is_some()
       || self.dict_v4_metadata.manifest.lua_csv.is_some()
       || self.dict_v4_metadata.manifest.text_set_csv.is_some();
@@ -741,15 +747,20 @@ impl App {
           }
         }
         if need_dict {
-          for stale in stale_dicts {
-            remove_if_present(&stale).context("Remove stale dictionary")?;
-          }
           for (path, bytes) in &patch_resources {
             write_atomic(path, bytes).context("Install dictionary resources")?;
           }
         }
 
         let apply = || -> Result<()> {
+          if dict_manifest.hardcoded_csv.is_none()
+            && DfBinary::needs_executable_restore(&exe_path)
+              .with_context(|| format!("Check executable backup for {}", exe_path.display()))?
+          {
+            patcher::restore_executable(backend, &patcher_dest, &exe_path)
+              .with_context(|| format!("Restore original executable {}", exe_path.display()))?;
+          }
+
           patcher::restore_external_files(backend, &patcher_dest, &game_dir)
             .with_context(|| format!("Restore external files in {}", game_dir.display()))?;
 
@@ -781,6 +792,9 @@ impl App {
           )
           .with_context(|| format!("Translate external files in {}", game_dir.display()))?;
 
+          for stale in &stale_dicts {
+            remove_if_present(stale).context("Remove stale dictionary")?;
+          }
           for (path, bytes) in &shared_resources {
             write_atomic(path, bytes).context("Install font or encoding")?;
           }
@@ -1050,6 +1064,32 @@ mod tests {
 
     std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
     assert!(has_external_backups(game.path()));
+  }
+
+  #[test]
+  fn external_only_patch_requires_the_original_executable() {
+    use sha2::{Digest, Sha256};
+
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"patched").unwrap();
+    std::fs::write(DfBinary::backup_path_for(&exe), b"original").unwrap();
+    let identity = [
+      Sha256::digest(b"original"),
+      Sha256::digest(b"original"),
+      Sha256::digest(b"patched"),
+    ]
+    .concat();
+    std::fs::write(DfBinary::patch_id_path_for(&exe), identity).unwrap();
+
+    let mut app = App {
+      bin: DfBinary::new(exe.clone()),
+      ..App::default()
+    };
+    app.dict_v4_metadata.manifest.checksum = 42;
+    assert!(!app.compute_patch_applied());
+    std::fs::write(exe, b"original").unwrap();
+    assert!(app.compute_patch_applied());
   }
 
   #[test]

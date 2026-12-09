@@ -109,6 +109,21 @@ pub fn patch_executable(
   }
 }
 
+/// Restores the selected game executable from its adjacent backup.
+pub fn restore_executable(backend: PatcherBackend, patcher_path: &Path, exe_path: &Path) -> Result<()> {
+  match backend {
+    PatcherBackend::Cli => run_cli(
+      patcher_path,
+      &[
+        OsString::from("restore_executable"),
+        OsString::from("--source"),
+        exe_path.into(),
+      ],
+    ),
+    PatcherBackend::Library => run_single_game_library_fn(patcher_path, b"restore_executable\0", exe_path),
+  }
+}
+
 /// Translates vanilla RAW, TEXT_SET, and Lua files using the provided dictionaries.
 pub fn translate_external_files(
   backend: PatcherBackend,

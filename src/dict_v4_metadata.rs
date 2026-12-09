@@ -57,9 +57,12 @@ impl Manifest {
     pairs
   }
 
-  /// Returns local paths of optional external dictionaries that are `None` in this manifest.
+  /// Returns local paths of dictionaries that are `None` in this manifest.
   pub fn stale_optional_dict_paths(&self, game_dir: &Path) -> Vec<PathBuf> {
     let mut stale = Vec::new();
+    if self.hardcoded_csv.is_none() {
+      stale.push(game_dir.join(PATH_HARDCODED_DICT));
+    }
     if self.objects_csv.is_none() {
       stale.push(game_dir.join(PATH_OBJECTS_DICT));
     }
