@@ -641,12 +641,11 @@ impl App {
       self.loading += 1;
       self.pool.execute(
         move || {
+          let hook = prepare_downloads(hook_downloads.unwrap_or_default()).context("Prepare Hook resources")?;
+          let dictionary = prepare_downloads(dict_downloads.unwrap_or_default()).context("Prepare Hook dictionary")?;
           clean_patch_artifacts(&game_dir, &patch_id, has_ext_backups, preferred_backend)?;
-          if let Some(downloads) = hook_downloads {
-            batch_download_to_file(downloads)?;
-          }
-          if let Some(downloads) = dict_downloads {
-            batch_download_to_file(downloads)?;
+          for (path, bytes) in hook.iter().chain(&dictionary) {
+            write_atomic(path, bytes)?;
           }
           Ok(())
         },
@@ -686,6 +685,7 @@ impl App {
     let exe_path = self.bin.path.clone();
     let lib_path = self.bin.lib_path.clone();
     let patcher_dest = patcher::patcher_path(&game_dir, backend);
+    let preserve_hook = self.hook_files_present() && !self.patch_backups_present();
 
     let need_patcher = self.patcher_checksum != patcher_manifest.file_checksum || !patcher_dest.is_file();
     let need_dict = self.dict_v4_checksum != dict_manifest.checksum;
@@ -702,60 +702,115 @@ impl App {
       move || {
         let data_dir = game_dir.join(PATH_DATA);
         std::fs::create_dir_all(&data_dir).with_context(|| format!("Prepare {}", data_dir.display()))?;
-        let pending = game_dir.join(PATH_PATCH_PENDING);
-        std::fs::write(&pending, []).with_context(|| format!("Mark Patch pending at {}", pending.display()))?;
-        remove_hook_specific_files(&game_dir, &lib_path).context("Remove Hook files")?;
-
-        if need_patcher {
+        let new_patcher = if need_patcher {
           let bytes = download_bytes(&patcher_manifest.url).context("Install patcher")?;
           verify_checksum(patcher_manifest.file_checksum, crc32fast::hash(&bytes))
             .with_context(|| format!("Verify downloaded patcher {}", patcher_manifest.url))?;
+          Some(bytes)
+        } else {
+          None
+        };
+
+        let mut shared_resources = Vec::new();
+        let mut patch_resources = Vec::new();
+        if need_dict {
+          let dictionary = prepare_downloads(dict_downloads).context("Prepare dictionary resources")?;
+          let mut crc = crc32fast::Hasher::new();
+          for (_, bytes) in &dictionary {
+            crc.update(bytes);
+          }
+          verify_checksum(dict_manifest.checksum, crc.finalize()).context("Verify dictionary resources")?;
+          let (shared, patch): (Vec<_>, Vec<_>) = dictionary
+            .into_iter()
+            .partition(|(path, _)| path == &game_dir.join(PATH_FONT) || path == &game_dir.join(PATH_ENCODING));
+          shared_resources = shared;
+          patch_resources = patch;
+        }
+
+        let hook_snapshot = preserve_hook
+          .then(|| snapshot_hook(&game_dir, &lib_path))
+          .transpose()?;
+        let pending = game_dir.join(PATH_PATCH_PENDING);
+        write_atomic(&pending, &[]).context("Mark Patch pending")?;
+        if let Some(bytes) = new_patcher {
           write_atomic(&patcher_dest, &bytes).context("Install patcher")?;
           if backend == PatcherBackend::Cli {
             patcher::ensure_executable_permissions(&patcher_dest)
               .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))?;
           }
         }
-
         if need_dict {
           for stale in stale_dicts {
             remove_if_present(&stale).context("Remove stale dictionary")?;
           }
-          batch_download_to_file(dict_downloads).context("Install dictionary resources")?;
+          for (path, bytes) in &patch_resources {
+            write_atomic(path, bytes).context("Install dictionary resources")?;
+          }
         }
 
-        patcher::restore_external_files(backend, &patcher_dest, &game_dir)
-          .with_context(|| format!("Restore external files in {}", game_dir.display()))?;
+        let apply = || -> Result<()> {
+          patcher::restore_external_files(backend, &patcher_dest, &game_dir)
+            .with_context(|| format!("Restore external files in {}", game_dir.display()))?;
 
-        if dict_manifest.hardcoded_csv.is_some() {
-          let dictionary = game_dir.join(PATH_HARDCODED_DICT);
-          patcher::patch_executable(backend, &patcher_dest, &exe_path, &dictionary)
-            .with_context(|| format!("Patch {} using {}", exe_path.display(), dictionary.display()))?;
+          if dict_manifest.hardcoded_csv.is_some() {
+            let dictionary = game_dir.join(PATH_HARDCODED_DICT);
+            patcher::patch_executable(backend, &patcher_dest, &exe_path, &dictionary)
+              .with_context(|| format!("Patch {} using {}", exe_path.display(), dictionary.display()))?;
+          }
+
+          let objects = dict_manifest
+            .objects_csv
+            .as_ref()
+            .map(|_| game_dir.join(PATH_OBJECTS_DICT));
+          let lua = dict_manifest
+            .lua_csv
+            .as_ref()
+            .map(|_| game_dir.join(PATH_LUA_DICT));
+          let text_set = dict_manifest
+            .text_set_csv
+            .as_ref()
+            .map(|_| game_dir.join(PATH_TEXT_SET_DICT));
+          patcher::translate_external_files(
+            backend,
+            &patcher_dest,
+            &game_dir,
+            objects.as_deref(),
+            lua.as_deref(),
+            text_set.as_deref(),
+          )
+          .with_context(|| format!("Translate external files in {}", game_dir.display()))?;
+
+          for (path, bytes) in &shared_resources {
+            write_atomic(path, bytes).context("Install font or encoding")?;
+          }
+          remove_hook_specific_files(&game_dir, &lib_path).context("Remove Hook files")?;
+          remove_if_present(&pending)
+        };
+        match (apply(), hook_snapshot) {
+          (Err(err), Some(snapshot)) => {
+            let patch_id = DfBinary::patch_id_path_for(&exe_path);
+            let cleanup = if patch_id.is_file() || has_external_backups(&game_dir) {
+              patcher::clean(backend, &patcher_dest, &game_dir)
+            } else {
+              Ok(())
+            };
+            let restored = restore_hook(snapshot);
+            match (cleanup, restored) {
+              (Ok(()), Ok(())) => Err(err.context("Patch failed; restored the previous Hook")),
+              (cleanup, restored) => {
+                let details = cleanup
+                  .err()
+                  .into_iter()
+                  .chain(restored.err())
+                  .map(|error| format!("{error:#}"))
+                  .collect::<Vec<_>>()
+                  .join("; ");
+                Err(err.context(format!("Unable to fully restore the previous Hook: {details}")))
+              }
+            }
+          }
+          (result, _) => result,
         }
-
-        let objects = dict_manifest
-          .objects_csv
-          .as_ref()
-          .map(|_| game_dir.join(PATH_OBJECTS_DICT));
-        let lua = dict_manifest
-          .lua_csv
-          .as_ref()
-          .map(|_| game_dir.join(PATH_LUA_DICT));
-        let text_set = dict_manifest
-          .text_set_csv
-          .as_ref()
-          .map(|_| game_dir.join(PATH_TEXT_SET_DICT));
-        patcher::translate_external_files(
-          backend,
-          &patcher_dest,
-          &game_dir,
-          objects.as_deref(),
-          lua.as_deref(),
-          text_set.as_deref(),
-        )
-        .with_context(|| format!("Translate external files in {}", game_dir.display()))?;
-
-        remove_if_present(&pending)
       },
       Message::PatchUpdated,
     );
@@ -838,6 +893,54 @@ fn system_language_code() -> String {
     .next()
     .unwrap_or("en")
     .to_owned()
+}
+
+fn prepare_downloads(items: Vec<(String, PathBuf)>) -> Result<Vec<(PathBuf, Vec<u8>)>> {
+  items
+    .into_iter()
+    .map(|(url, path)| Ok((path, download_bytes(&url)?)))
+    .collect()
+}
+
+struct HookFile {
+  path: PathBuf,
+  bytes: Option<Vec<u8>>,
+}
+
+fn snapshot_hook(game_dir: &Path, lib_path: &Path) -> Result<Vec<HookFile>> {
+  let paths = [
+    lib_path.to_path_buf(),
+    game_dir.join(PATH_CONFIG),
+    game_dir.join(PATH_OFFSETS),
+    game_dir.join(PATH_DICT),
+    game_dir.join(PATH_FONT),
+    game_dir.join(PATH_ENCODING),
+  ];
+  paths
+    .into_iter()
+    .map(|path| {
+      let bytes = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err).with_context(|| format!("Read {}", path.display())),
+      };
+      Ok(HookFile { path, bytes })
+    })
+    .collect()
+}
+
+fn restore_hook(snapshot: Vec<HookFile>) -> Result<()> {
+  let mut first_error = None;
+  for file in snapshot {
+    let restored = match file.bytes {
+      Some(bytes) => write_atomic(&file.path, &bytes),
+      None => remove_if_present(&file.path),
+    };
+    if let Err(err) = restored {
+      first_error.get_or_insert(err);
+    }
+  }
+  first_error.map_or(Ok(()), Err)
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {

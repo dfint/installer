@@ -109,7 +109,7 @@ impl DfBinary {
   }
 
   fn linux_checksum(path: &Path, live: &[u8]) -> (u32, Option<String>) {
-    let identity_path = Self::append_suffix(path, ".bak.patch-id");
+    let identity_path = Self::patch_id_path_for(path);
     let identity = match std::fs::read(&identity_path) {
       Ok(identity) => identity,
       Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (crc32fast::hash(live), None),
@@ -154,8 +154,12 @@ impl DfBinary {
     Self::backup_path_for(&self.path)
   }
 
+  pub fn patch_id_path_for(path: &Path) -> PathBuf {
+    Self::append_suffix(path, ".bak.patch-id")
+  }
+
   pub fn patch_id_path(&self) -> PathBuf {
-    Self::append_suffix(&self.path, ".bak.patch-id")
+    Self::patch_id_path_for(&self.path)
   }
 
   fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
