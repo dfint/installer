@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::{
   ffi::{CString, OsString, c_char, c_int},
   path::{Path, PathBuf},
-  process::Command,
+  process::{Command, Stdio},
 };
 
 use crate::{
@@ -22,16 +22,46 @@ pub fn patcher_path(game_dir: &Path, backend: PatcherBackend) -> PathBuf {
   }
 }
 
-/// Returns an existing patcher path, preferring `preferred` and falling back to the other backend.
-pub fn find_existing_patcher(game_dir: &Path, preferred: PatcherBackend) -> Option<(PatcherBackend, PathBuf)> {
+/// Finds installed backends in preferred-first order.
+fn installed_patchers(game_dir: &Path, preferred: PatcherBackend) -> impl Iterator<Item = (PatcherBackend, PathBuf)> {
   let order = match preferred {
     PatcherBackend::Cli => [PatcherBackend::Cli, PatcherBackend::Library],
     PatcherBackend::Library => [PatcherBackend::Library, PatcherBackend::Cli],
   };
-  order.into_iter().find_map(|backend| {
+  order.into_iter().filter_map(|backend| {
     let path = patcher_path(game_dir, backend);
     path.is_file().then_some((backend, path))
   })
+}
+
+#[derive(Debug)]
+struct PatcherStartError;
+
+impl std::fmt::Display for PatcherStartError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str("Unable to start patcher")
+  }
+}
+
+impl std::error::Error for PatcherStartError {}
+
+pub fn clean_with_installed_patcher(game_dir: &Path, preferred: PatcherBackend) -> Result<()> {
+  let mut candidates = installed_patchers(game_dir, preferred);
+  let Some((backend, path)) = candidates.next() else {
+    bail!(
+      "Patch backups exist, but no patcher was found for {}",
+      game_dir.display()
+    );
+  };
+  match clean(backend, &path, game_dir) {
+    Err(err) if err.is::<PatcherStartError>() => {
+      let Some((other, other_path)) = candidates.next() else {
+        return Err(err);
+      };
+      clean(other, &other_path, game_dir).with_context(|| format!("First backend also failed: {err:#}"))
+    }
+    result => result,
+  }
 }
 
 /// Ensures executable permissions are set for the downloaded CLI binary on Unix.
@@ -173,10 +203,16 @@ fn run_single_game_library_fn(patcher_path: &Path, symbol: &'static [u8], game_d
 }
 
 fn run_cli(patcher_path: &Path, args: &[OsString]) -> Result<()> {
-  ensure_executable_permissions(patcher_path)?;
+  ensure_executable_permissions(patcher_path)
+    .with_context(|| format!("Set executable permissions on {}", patcher_path.display()))
+    .context(PatcherStartError)?;
 
   let mut cmd = Command::new(patcher_path);
-  cmd.args(args);
+  cmd
+    .args(args)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
   #[cfg(windows)]
   {
     use std::os::windows::process::CommandExt;
@@ -185,8 +221,11 @@ fn run_cli(patcher_path: &Path, args: &[OsString]) -> Result<()> {
   }
 
   let output = cmd
-    .output()
-    .with_context(|| format!("Failed to execute patcher CLI: {}", patcher_path.display()))?;
+    .spawn()
+    .with_context(|| format!("Failed to execute patcher CLI: {}", patcher_path.display()))
+    .context(PatcherStartError)?
+    .wait_with_output()
+    .with_context(|| format!("Wait for patcher CLI: {}", patcher_path.display()))?;
   if output.status.success() {
     return Ok(());
   }
@@ -208,10 +247,15 @@ where
 {
   // SAFETY: Library path points to df_translation_library downloaded from update-data; handle is dropped before return.
   let lib = unsafe { libloading::Library::new(patcher_path) }
-    .with_context(|| format!("Failed to load patcher library: {}", patcher_path.display()))?;
+    .with_context(|| format!("Failed to load patcher library: {}", patcher_path.display()))
+    .context(PatcherStartError)?;
   let log_path = patcher_path.with_file_name("df-translation-library.log");
   let previous_log_size = std::fs::metadata(&log_path).map_or(0, |metadata| metadata.len());
-  let code = call(&lib).with_context(|| format!("Call patcher library operation {operation}"))?;
+  // The Rust callback can fail while preparing arguments or resolving a symbol.
+  // Once the C function is called, its status is returned as an integer.
+  let code = call(&lib)
+    .with_context(|| format!("Call patcher library operation {operation}"))
+    .context(PatcherStartError)?;
   drop(lib);
 
   match code {
@@ -270,7 +314,11 @@ mod tests {
     let dir = PathBuf::from("/tmp/df-test-game");
     assert_eq!(patcher_path(&dir, PatcherBackend::Cli), dir.join(PATH_PATCHER_CLI));
     assert_eq!(patcher_path(&dir, PatcherBackend::Library), dir.join(PATH_PATCHER_LIB));
-    assert!(find_existing_patcher(&dir, PatcherBackend::Cli).is_none());
+    assert!(
+      installed_patchers(&dir, PatcherBackend::Cli)
+        .next()
+        .is_none()
+    );
   }
 
   #[test]

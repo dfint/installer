@@ -74,8 +74,7 @@ impl App {
 
   /// Returns whether executable or external-file patch backups are present.
   pub fn patch_backups_present(&self) -> bool {
-    self.bin.valid
-      && (self.bin.backup_path().is_file() || self.bin.patch_id_path().is_file() || self.external_backups_present)
+    self.bin.valid && (self.bin.patch_id_path().is_file() || self.external_backups_present)
   }
 
   /// Returns whether any patcher binaries, v4 dictionaries, or patch backups are present.
@@ -634,14 +633,13 @@ impl App {
 
     if need_clean_patch {
       let game_dir = self.bin.dir.clone();
-      let exe_backup = self.bin.backup_path();
       let patch_id = self.bin.patch_id_path();
       let preferred_backend = self.patcher_backend;
       let has_ext_backups = self.external_backups_present;
       self.loading += 1;
       self.pool.execute(
         move || {
-          clean_patch_artifacts(&game_dir, &exe_backup, &patch_id, has_ext_backups, preferred_backend)?;
+          clean_patch_artifacts(&game_dir, &patch_id, has_ext_backups, preferred_backend)?;
           if let Some(downloads) = hook_downloads {
             batch_download_to_file(downloads)?;
           }
@@ -762,7 +760,6 @@ impl App {
     }
 
     let game_dir = self.bin.dir.clone();
-    let exe_backup = self.bin.backup_path();
     let patch_id = self.bin.patch_id_path();
     let lib_path = self.bin.lib_path.clone();
     let has_ext_backups = self.external_backups_present;
@@ -771,7 +768,7 @@ impl App {
     self.loading += 1;
     self.pool.execute(
       move || {
-        clean_patch_artifacts(&game_dir, &exe_backup, &patch_id, has_ext_backups, preferred_backend)?;
+        clean_patch_artifacts(&game_dir, &patch_id, has_ext_backups, preferred_backend)?;
         let font_path = game_dir.join(PATH_FONT);
         std::fs::write(&font_path, ORIGINAL_FONT).with_context(|| format!("Restore {}", font_path.display()))?;
         remove_if_present(&lib_path)?;
@@ -868,47 +865,57 @@ fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
 
 fn clean_patch_artifacts(
   game_dir: &Path,
-  exe_backup: &Path,
   patch_id: &Path,
   has_ext_backups: bool,
   preferred_backend: PatcherBackend,
 ) -> Result<()> {
-  let backups_exist = exe_backup.is_file() || patch_id.is_file() || has_ext_backups;
-  if backups_exist {
-    if let Some((backend, patcher_path)) = patcher::find_existing_patcher(game_dir, preferred_backend) {
-      patcher::clean(backend, &patcher_path, game_dir)?;
-    } else {
-      anyhow::bail!(
-        "Patch backup files exist, but no patcher binary or library was found in {}",
-        game_dir.join(PATH_DATA).display()
-      );
-    }
+  if patch_id.is_file() || has_ext_backups {
+    patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
   }
   remove_patch_specific_files(game_dir)
 }
 
-/// Checks whether any `.bak` backup files produced by `translate_external_files` exist under `data/vanilla` or `data/init`.
+/// Uses the same sidecar and path scope as the patcher's clean operation.
 fn has_external_backups(game_dir: &Path) -> bool {
-  [game_dir.join("data/vanilla"), game_dir.join("data/init")]
-    .into_iter()
-    .any(|root| dir_has_backup_file(&root))
+  ["data/vanilla", "data/init"].into_iter().any(|tree| {
+    let root = game_dir.join(tree);
+    dir_has_patch_identity(&root, &root, tree == "data/vanilla")
+  })
 }
 
-fn dir_has_backup_file(dir: &Path) -> bool {
+fn dir_has_patch_identity(dir: &Path, root: &Path, includes_objects: bool) -> bool {
   let Ok(entries) = std::fs::read_dir(dir) else {
     return false;
   };
   for entry in entries.flatten() {
+    let Ok(kind) = entry.file_type() else { continue };
     let path = entry.path();
-    if path.is_dir() {
-      if dir_has_backup_file(&path) {
+    if let Some(target) = entry
+      .file_name()
+      .to_str()
+      .and_then(|name| name.strip_suffix(".bak.patch-id"))
+    {
+      let target = target.to_ascii_lowercase();
+      if target.ends_with(".lua") && target != "language.lua" {
         return true;
       }
-    } else if path
-      .file_name()
-      .and_then(|name| name.to_str())
-      .is_some_and(|name| name.ends_with(".bak"))
-    {
+      if includes_objects && target.ends_with(".txt") {
+        let mut parts = path
+          .strip_prefix(root)
+          .expect("walk stays under root")
+          .iter();
+        if parts
+          .next()
+          .and_then(|part| part.to_str())
+          .is_some_and(|name| name.starts_with("vanilla_"))
+          && parts.next().is_some_and(|part| part == "objects")
+          && parts.next().is_some()
+        {
+          return true;
+        }
+      }
+    }
+    if kind.is_dir() && dir_has_patch_identity(&path, root, includes_objects) {
       return true;
     }
   }
