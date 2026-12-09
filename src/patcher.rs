@@ -46,6 +46,14 @@ impl std::fmt::Display for PatcherStartError {
 impl std::error::Error for PatcherStartError {}
 
 pub fn clean_with_installed_patcher(game_dir: &Path, preferred: PatcherBackend) -> Result<()> {
+  clean_with_installed_patcher_using(game_dir, preferred, clean)
+}
+
+fn clean_with_installed_patcher_using(
+  game_dir: &Path,
+  preferred: PatcherBackend,
+  mut run_clean: impl FnMut(PatcherBackend, &Path, &Path) -> Result<()>,
+) -> Result<()> {
   let mut candidates = installed_patchers(game_dir, preferred);
   let Some((backend, path)) = candidates.next() else {
     bail!(
@@ -53,12 +61,12 @@ pub fn clean_with_installed_patcher(game_dir: &Path, preferred: PatcherBackend) 
       game_dir.display()
     );
   };
-  match clean(backend, &path, game_dir) {
+  match run_clean(backend, &path, game_dir) {
     Err(err) if err.is::<PatcherStartError>() => {
       let Some((other, other_path)) = candidates.next() else {
         return Err(err);
       };
-      clean(other, &other_path, game_dir).with_context(|| format!("First backend also failed: {err:#}"))
+      run_clean(other, &other_path, game_dir).with_context(|| format!("First backend also failed: {err:#}"))
     }
     result => result,
   }
@@ -336,7 +344,6 @@ mod tests {
     );
   }
 
-  #[cfg(unix)]
   #[test]
   fn cleanup_falls_back_only_before_a_backend_starts() {
     let game = tempfile::tempdir().unwrap();
@@ -344,11 +351,29 @@ mod tests {
     let library = patcher_path(game.path(), PatcherBackend::Library);
     std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
     std::fs::write(&library, b"not a shared library").unwrap();
-    std::fs::write(&cli, b"#!/bin/sh\n[ \"$1\" = clean ]\n").unwrap();
-    clean_with_installed_patcher(game.path(), PatcherBackend::Library).unwrap();
+    std::fs::write(&cli, b"stub cli").unwrap();
 
-    std::fs::write(cli, b"#!/bin/sh\nexit 7\n").unwrap();
-    let error = clean_with_installed_patcher(game.path(), PatcherBackend::Cli).unwrap_err();
+    let load_err = clean(PatcherBackend::Library, &library, game.path()).unwrap_err();
+    assert!(load_err.is::<PatcherStartError>());
+
+    let mut calls = Vec::new();
+    clean_with_installed_patcher_using(game.path(), PatcherBackend::Library, |backend, _, _| {
+      calls.push(backend);
+      match backend {
+        PatcherBackend::Library => Err(anyhow::Error::new(PatcherStartError)),
+        PatcherBackend::Cli => Ok(()),
+      }
+    })
+    .unwrap();
+    assert_eq!(calls, vec![PatcherBackend::Library, PatcherBackend::Cli]);
+
+    let mut calls = Vec::new();
+    let error = clean_with_installed_patcher_using(game.path(), PatcherBackend::Cli, |backend, _, _| {
+      calls.push(backend);
+      Err(anyhow::anyhow!("Patcher CLI failed (exit status: 7)"))
+    })
+    .unwrap_err();
+    assert_eq!(calls, vec![PatcherBackend::Cli]);
     assert!(!error.is::<PatcherStartError>());
     assert!(format!("{error:#}").contains("exit status: 7"));
   }
