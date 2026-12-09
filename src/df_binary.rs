@@ -103,10 +103,30 @@ impl DfBinary {
         Ok(pefile.get_nt_headers_64()?.file_header.time_date_stamp)
       }
       OS::Linux => {
-        let content = std::fs::read(path)?;
+        let backup = Self::backup_path_for(path);
+        let target = if backup.is_file() { backup.as_path() } else { path };
+        let content = std::fs::read(target)?;
         Ok(crc32fast::hash(&content))
       }
     }
+  }
+
+  pub fn backup_path_for(path: &Path) -> PathBuf {
+    Self::append_suffix(path, ".bak")
+  }
+
+  pub fn backup_path(&self) -> PathBuf {
+    Self::backup_path_for(&self.path)
+  }
+
+  pub fn patch_id_path(&self) -> PathBuf {
+    Self::append_suffix(&self.path, ".bak.patch-id")
+  }
+
+  fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut os_str = path.as_os_str().to_os_string();
+    os_str.push(suffix);
+    PathBuf::from(os_str)
   }
 
   fn get_lib_path(dir: &Path, os: OS, name: &str) -> PathBuf {
@@ -174,6 +194,42 @@ mod tests {
       DfBinary::detect_df_version(b"\x0055.02-beta2\x0055.02-beta10\x00").as_deref(),
       Some("55.02-beta10")
     );
+  }
+
+  #[test]
+  fn backup_and_patch_id_paths_keep_extension() {
+    let win = PathBuf::from("Dwarf Fortress.exe");
+    assert_eq!(DfBinary::backup_path_for(&win), PathBuf::from("Dwarf Fortress.exe.bak"));
+
+    let lin = DfBinary::new(PathBuf::from("nonexistent/dwarfort"));
+    assert!(!lin.valid);
+    assert_eq!(
+      DfBinary::backup_path_for(Path::new("/game/dwarfort")),
+      PathBuf::from("/game/dwarfort.bak")
+    );
+  }
+
+  #[test]
+  fn linux_checksum_prefers_backup_when_present() {
+    let nanos = std::time::SystemTime::now()
+      .duration_since(std::time::UNIX_EPOCH)
+      .unwrap()
+      .as_nanos();
+    let dir = std::env::temp_dir().join(format!("dfint-installer-bin-{nanos}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join("dwarfort");
+    let bak = dir.join("dwarfort.bak");
+    std::fs::write(&exe, b"patched").unwrap();
+    assert_eq!(
+      DfBinary::checksum(&exe, OS::Linux).unwrap(),
+      crc32fast::hash(b"patched")
+    );
+    std::fs::write(&bak, b"original").unwrap();
+    assert_eq!(
+      DfBinary::checksum(&exe, OS::Linux).unwrap(),
+      crc32fast::hash(b"original")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
   }
 
   #[test]
