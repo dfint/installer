@@ -209,13 +209,15 @@ where
   // SAFETY: Library path points to df_translation_library downloaded from update-data; handle is dropped before return.
   let lib = unsafe { libloading::Library::new(patcher_path) }
     .with_context(|| format!("Failed to load patcher library: {}", patcher_path.display()))?;
-  let code = call(&lib)?;
+  let log_path = patcher_path.with_file_name("df-translation-library.log");
+  let previous_log_size = std::fs::metadata(&log_path).map_or(0, |metadata| metadata.len());
+  let code = call(&lib).with_context(|| format!("Call patcher library operation {operation}"))?;
   drop(lib);
 
   match code {
     0 => Ok(()),
     1 => {
-      let log_tail = read_library_log_tail(patcher_path);
+      let log_tail = read_library_log_tail(&log_path, previous_log_size);
       match log_tail {
         Some(tail) => bail!("Patcher library {operation} failed (code 1): {tail}"),
         None => bail!("Patcher library {operation} failed (code 1)"),
@@ -239,9 +241,15 @@ fn optional_ptr(path: &Option<CString>) -> *const c_char {
     .map_or(std::ptr::null(), |value| value.as_ptr())
 }
 
-fn read_library_log_tail(patcher_path: &Path) -> Option<String> {
-  let log_path = patcher_path.parent()?.join("df-translation-library.log");
-  let content = std::fs::read_to_string(log_path).ok()?;
+fn read_library_log_tail(log_path: &Path, previous_size: u64) -> Option<String> {
+  use std::io::{Read, Seek, SeekFrom};
+
+  let mut file = std::fs::File::open(log_path).ok()?;
+  if file.metadata().ok()?.len() >= previous_size {
+    file.seek(SeekFrom::Start(previous_size)).ok()?;
+  }
+  let mut content = String::new();
+  file.read_to_string(&mut content).ok()?;
   let lines: Vec<&str> = content
     .lines()
     .filter(|line| !line.trim().is_empty())

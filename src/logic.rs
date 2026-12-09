@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 
@@ -247,7 +247,7 @@ impl App {
               }
             }
             Err(err) => {
-              error!(self, t!("Unable to fetch patcher metadata..."), err.to_string());
+              self.report_patch_error(err.context(t!("Unable to fetch patcher metadata...")));
             }
           }
         }
@@ -260,7 +260,7 @@ impl App {
               self.refresh_local_state();
             }
             Err(err) => {
-              error!(self, t!("Unable to fetch dictionary metadata..."), err.to_string());
+              self.report_patch_error(err.context(t!("Unable to fetch dictionary metadata...")));
             }
           }
         }
@@ -313,7 +313,8 @@ impl App {
               self.refresh_local_state();
             }
             Err(err) => {
-              self.report_io_or_error(t!("Unable to apply patch translation"), err);
+              self.refresh_local_state();
+              self.report_patch_error(err);
             }
           };
           self.loading -= 1;
@@ -352,7 +353,6 @@ impl App {
           self.refresh_local_state();
 
           let checksum = self.bin.checksum;
-          let selected_language = self.selected_language.clone();
 
           self.hook_metadata_loading = true;
           self.pool.execute(
@@ -361,24 +361,13 @@ impl App {
           );
 
           self.dict_metadata_loading = true;
-          let dict_lang = selected_language.clone();
+          let dict_lang = self.selected_language.clone();
           self.pool.execute(
             move || DictMetadata::from_url(URL_DICT_MANIFEST, Some(dict_lang)),
             Message::DictMetadataLoaded,
           );
 
-          self.patcher_metadata_loading = true;
-          let backend = self.patcher_backend;
-          self.pool.execute(
-            move || PatcherMetadata::from_url(URL_PATCHER_MANIFEST, backend, Some(checksum)),
-            Message::PatcherMetadataLoaded,
-          );
-
-          self.dict_v4_metadata_loading = true;
-          self.pool.execute(
-            move || DictV4Metadata::from_url(URL_DICT_V4_MANIFEST, Some(selected_language)),
-            Message::DictV4MetadataLoaded,
-          );
+          self.reload_patch_metadata();
 
           self.delete_old_data_show = self.delete_old_data_check();
           self.state = State::Idle;
@@ -388,6 +377,35 @@ impl App {
         }
       }
     }
+  }
+
+  pub fn reload_patch_metadata(&mut self) {
+    self.patch_error = None;
+    let checksum = self.bin.checksum;
+    let backend = self.patcher_backend;
+    let selected_language = self.selected_language.clone();
+    self.patcher_metadata_loading = true;
+    self.dict_v4_metadata_loading = true;
+    self.pool.execute(
+      move || PatcherMetadata::from_url(URL_PATCHER_MANIFEST, backend, Some(checksum)),
+      Message::PatcherMetadataLoaded,
+    );
+    self.pool.execute(
+      move || DictV4Metadata::from_url(URL_DICT_V4_MANIFEST, Some(selected_language)),
+      Message::DictV4MetadataLoaded,
+    );
+  }
+
+  fn report_patch_error(&mut self, error: anyhow::Error) {
+    let backend = match self.patcher_backend {
+      PatcherBackend::Cli => t!("CLI"),
+      PatcherBackend::Library => t!("Library"),
+    };
+    let message = format!("{backend}: {error:#}");
+    if let Err(err) = std::fs::write(PATH_ERROR_FILE, format!("{:?}\n{message}\n", chrono::Local::now())) {
+      eprintln!("Unable to write {PATH_ERROR_FILE}: {err}");
+    }
+    self.patch_error = Some(message);
   }
 
   fn report_io_or_error(&mut self, default_message: String, err: anyhow::Error) {
@@ -626,6 +644,7 @@ impl App {
       return;
     }
 
+    self.patch_error = None;
     let backend = self.patcher_backend;
     let game_dir = self.bin.dir.clone();
     let exe_path = self.bin.path.clone();
@@ -645,27 +664,32 @@ impl App {
     self.loading += 1;
     self.pool.execute(
       move || {
-        std::fs::create_dir_all(game_dir.join(PATH_DATA))?;
-        remove_hook_specific_files(&game_dir, &lib_path);
+        let data_dir = game_dir.join(PATH_DATA);
+        std::fs::create_dir_all(&data_dir).with_context(|| format!("Prepare {}", data_dir.display()))?;
+        remove_hook_specific_files(&game_dir, &lib_path).context("Remove Hook files")?;
 
         if need_patcher {
-          batch_download_to_file(vec![(patcher_manifest.url.clone(), patcher_dest.clone())])?;
+          batch_download_to_file(vec![(patcher_manifest.url, patcher_dest.clone())]).context("Install patcher")?;
           if backend == PatcherBackend::Cli {
-            patcher::ensure_executable_permissions(&patcher_dest)?;
+            patcher::ensure_executable_permissions(&patcher_dest)
+              .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))?;
           }
         }
 
         if need_dict {
           for stale in stale_dicts {
-            let _ = std::fs::remove_file(stale);
+            remove_if_present(&stale).context("Remove stale dictionary")?;
           }
-          batch_download_to_file(dict_downloads)?;
+          batch_download_to_file(dict_downloads).context("Install dictionary resources")?;
         }
 
-        patcher::restore_external_files(backend, &patcher_dest, &game_dir)?;
+        patcher::restore_external_files(backend, &patcher_dest, &game_dir)
+          .with_context(|| format!("Restore external files in {}", game_dir.display()))?;
 
         if dict_manifest.hardcoded_csv.is_some() {
-          patcher::patch_executable(backend, &patcher_dest, &exe_path, &game_dir.join(PATH_HARDCODED_DICT))?;
+          let dictionary = game_dir.join(PATH_HARDCODED_DICT);
+          patcher::patch_executable(backend, &patcher_dest, &exe_path, &dictionary)
+            .with_context(|| format!("Patch {} using {}", exe_path.display(), dictionary.display()))?;
         }
 
         let objects = dict_manifest
@@ -687,7 +711,8 @@ impl App {
           objects.as_deref(),
           lua.as_deref(),
           text_set.as_deref(),
-        )?;
+        )
+        .with_context(|| format!("Translate external files in {}", game_dir.display()))?;
 
         Ok(())
       },
@@ -770,11 +795,19 @@ fn system_language_code() -> String {
     .to_owned()
 }
 
-fn remove_hook_specific_files(game_dir: &Path, lib_path: &Path) {
-  let _ = std::fs::remove_file(lib_path);
-  let _ = std::fs::remove_file(game_dir.join(PATH_CONFIG));
-  let _ = std::fs::remove_file(game_dir.join(PATH_OFFSETS));
-  let _ = std::fs::remove_file(game_dir.join(PATH_DICT));
+fn remove_if_present(path: &Path) -> Result<()> {
+  match std::fs::remove_file(path) {
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    result => result.with_context(|| format!("Remove {}", path.display())),
+  }
+}
+
+fn remove_hook_specific_files(game_dir: &Path, lib_path: &Path) -> Result<()> {
+  remove_if_present(lib_path)?;
+  for name in [PATH_CONFIG, PATH_OFFSETS, PATH_DICT] {
+    remove_if_present(&game_dir.join(name))?;
+  }
+  Ok(())
 }
 
 fn remove_patch_specific_files(game_dir: &Path) {

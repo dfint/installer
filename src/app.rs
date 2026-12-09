@@ -53,6 +53,7 @@ pub struct App {
   pub patcher_metadata: PatcherMetadata,
   pub dict_v4_metadata: DictV4Metadata,
   pub patch_applied: bool,
+  pub patch_error: Option<String>,
   pub external_backups_present: bool,
   pub bin: DfBinary,
   pub state: State,
@@ -92,6 +93,7 @@ impl Default for App {
       patcher_metadata: PatcherMetadata::default(),
       dict_v4_metadata: DictV4Metadata::default(),
       patch_applied: false,
+      patch_error: None,
       external_backups_present: false,
       bin: DfBinary::default(),
       state: State::Startup,
@@ -293,6 +295,19 @@ impl eframe::App for App {
       ui.add_space(20.);
 
       self.render_action_button(ui);
+      if self.mode == TranslationMode::Patch
+        && let Some(error) = &self.patch_error
+      {
+        egui::ScrollArea::vertical().max_height(85.).show(ui, |ui| {
+          ui.colored_label(COLOR_ERROR, error);
+        });
+        if (!self.patcher_metadata_loading && !self.dict_v4_metadata_loading)
+          && (self.patcher_metadata.vec_manifests.is_empty() || self.dict_v4_metadata.vec_manifests.is_empty())
+          && ui.button(t!("Retry loading Patch metadata")).clicked()
+        {
+          self.reload_patch_metadata();
+        }
+      }
     });
 
     self.toast.show(&ctx);
@@ -441,7 +456,7 @@ impl App {
       self.dict_v4_metadata.manifest.checksum,
       self.dict_v4_metadata_loading,
       self.dict_v4_metadata.vec_manifests.is_empty(),
-      self.patch_applied,
+      self.patch_applied && self.patch_error.is_none(),
     );
   }
 
@@ -528,6 +543,7 @@ impl App {
           && self.selected_language != "None"
           && (self.patcher_metadata.manifest.file_checksum != self.patcher_checksum
             || self.dict_v4_metadata.manifest.checksum != self.dict_v4_checksum
+            || self.patch_error.is_some()
             || !self.patch_applied
             || self.hook_files_present())
       }

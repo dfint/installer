@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{
   io::Read,
   path::PathBuf,
@@ -29,7 +29,9 @@ pub fn fetch_json<T: for<'de> serde::Deserialize<'de>>(path: &str) -> Result<T> 
   let url = format!("{}{}", base_url, path);
 
   match ureq::get(&url).call() {
-    Ok(res) => Ok(serde_json::from_reader(res.into_body().into_reader()).unwrap()),
+    Ok(res) => {
+      serde_json::from_reader(res.into_body().into_reader()).with_context(|| format!("Invalid metadata from {url}"))
+    }
     Err(e) => {
       if get_base_url() == base_url {
         switch_to_next_base_url();
@@ -40,7 +42,7 @@ pub fn fetch_json<T: for<'de> serde::Deserialize<'de>>(path: &str) -> Result<T> 
         return fetch_json(path);
       }
 
-      Err(anyhow::Error::from(e))
+      Err(anyhow::Error::from(e).context(url))
     }
   }
 }
@@ -52,7 +54,11 @@ pub fn fetch_bytes(path: &str) -> Result<Vec<u8>> {
   match ureq::get(&url).call() {
     Ok(res) => {
       let mut bytes = Vec::new();
-      res.into_body().into_reader().read_to_end(&mut bytes)?;
+      res
+        .into_body()
+        .into_reader()
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Read response from {url}"))?;
       Ok(bytes)
     }
     Err(e) => {
@@ -65,14 +71,14 @@ pub fn fetch_bytes(path: &str) -> Result<Vec<u8>> {
         return fetch_bytes(path);
       }
 
-      Err(anyhow::Error::from(e))
+      Err(anyhow::Error::from(e).context(url))
     }
   }
 }
 
 fn download_to_file(url: &str, file: &PathBuf) -> Result<()> {
-  let data: Vec<u8> = fetch::fetch_bytes(url)?;
-  std::fs::write(file, &data)?;
+  let data = fetch::fetch_bytes(url).with_context(|| format!("Download {url}"))?;
+  std::fs::write(file, &data).with_context(|| format!("Write {}", file.display()))?;
   Ok(())
 }
 
