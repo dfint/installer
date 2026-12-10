@@ -307,7 +307,8 @@ impl App {
               self.refresh_local_state();
             }
             Err(err) => {
-              error!(self, t!("Unable to update hook..."), err.to_string());
+              self.refresh_local_state();
+              self.report_hook_error(err);
             }
           };
           self.loading -= 1;
@@ -337,7 +338,7 @@ impl App {
             }
             Err(err) => {
               self.refresh_local_state();
-              self.report_io_or_error(t!("Unable to update hook..."), err);
+              self.report_hook_error(err);
             }
           };
           self.loading -= 1;
@@ -466,6 +467,14 @@ impl App {
     let (display_message, log_message) = format_patch_error(self.patcher_backend, &error);
     write_error_log(&log_message);
     self.patch_error = Some(display_message);
+  }
+
+  fn report_hook_error(&mut self, err: anyhow::Error) {
+    if let Some(msg) = hook_missing_error_message(&err) {
+      error!(self, msg.clone(), format!("{err:#}"));
+    } else {
+      self.report_io_or_error(t!("Unable to update hook..."), err);
+    }
   }
 
   fn report_io_or_error(&mut self, default_message: String, err: anyhow::Error) {
@@ -703,6 +712,7 @@ impl App {
       return;
     }
 
+    let hook_binary_paths = need_hook.then(|| [self.bin.lib_path.clone(), self.bin.dfhooks_path.clone()]);
     let hook_downloads = need_hook.then(|| {
       vec![
         (hook_manifest.lib, self.bin.lib_path.clone()),
@@ -736,6 +746,9 @@ impl App {
           for (path, bytes) in hook.iter().chain(&dictionary) {
             write_resource(path, bytes, &progress)?;
           }
+          if let Some(paths) = &hook_binary_paths {
+            verify_hook_files_present(paths)?;
+          }
           Ok(())
         },
         Message::HookSwitchCompleted,
@@ -746,9 +759,16 @@ impl App {
     if let Some(downloads) = hook_downloads {
       let progress = self.report_progress(ProgressKind::Hook);
       self.loading += 1;
-      self
-        .pool
-        .execute(move || install_downloads(downloads, &progress), Message::HookUpdated);
+      self.pool.execute(
+        move || {
+          install_downloads(downloads, &progress)?;
+          if let Some(paths) = &hook_binary_paths {
+            verify_hook_files_present(paths)?;
+          }
+          Ok(())
+        },
+        Message::HookUpdated,
+      );
     }
     if let Some(downloads) = dict_downloads {
       let progress = self.report_progress(ProgressKind::Dictionary);
@@ -1037,6 +1057,46 @@ fn locale_candidates(locale: &str) -> Vec<String> {
     candidates.push(primary.to_owned());
   }
   candidates
+}
+
+#[derive(Debug)]
+struct HookMissingError {
+  path: PathBuf,
+}
+
+impl std::fmt::Display for HookMissingError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "Hook file is missing or unreadable: {}", self.path.display())
+  }
+}
+
+impl std::error::Error for HookMissingError {}
+
+fn verify_hook_files_present(paths: &[PathBuf]) -> Result<()> {
+  for path in paths {
+    if !path.is_file() {
+      return Err(anyhow::Error::new(HookMissingError { path: path.clone() }));
+    }
+    if let Err(err) = std::fs::File::open(path) {
+      let blocked = matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+      ) || matches!(err.raw_os_error(), Some(225 | 226));
+      if blocked {
+        return Err(anyhow::Error::new(err).context(HookMissingError { path: path.clone() }));
+      }
+      return Err(err.into());
+    }
+  }
+  Ok(())
+}
+
+fn hook_missing_error_message(error: &anyhow::Error) -> Option<String> {
+  error.is::<HookMissingError>().then(|| {
+    t!(
+      "Hook file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again."
+    )
+  })
 }
 
 fn is_patcher_missing_or_blocked(error: &anyhow::Error) -> bool {
@@ -1575,5 +1635,37 @@ mod tests {
     let (display, log) = format_patch_error(PatcherBackend::Cli, &write_err);
     assert!(!display.contains(&expected_hint));
     assert_eq!(display, log);
+  }
+
+  #[test]
+  fn verify_hook_files_present_detects_missing_or_blocked_files() {
+    let game = tempfile::tempdir().unwrap();
+    let lib = game.path().join("libdfint_hook.so");
+    let dfhooks = game.path().join("dfhooks.so");
+    std::fs::write(&lib, b"hook lib").unwrap();
+    std::fs::write(&dfhooks, b"dfhooks").unwrap();
+
+    verify_hook_files_present(&[lib.clone(), dfhooks.clone()]).unwrap();
+
+    std::fs::remove_file(&dfhooks).unwrap();
+    let missing_err = verify_hook_files_present(&[lib.clone(), dfhooks.clone()]).unwrap_err();
+    assert!(missing_err.is::<HookMissingError>());
+    assert!(hook_missing_error_message(&missing_err).is_some());
+
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      std::fs::write(&dfhooks, b"dfhooks").unwrap();
+      std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o000)).unwrap();
+      if std::fs::File::open(&lib).is_err() {
+        let blocked_err = verify_hook_files_present(&[lib.clone(), dfhooks.clone()]).unwrap_err();
+        assert!(blocked_err.is::<HookMissingError>());
+        assert!(hook_missing_error_message(&blocked_err).is_some());
+      }
+      let _ = std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o644));
+    }
+
+    let other_err = anyhow::anyhow!("network error");
+    assert!(hook_missing_error_message(&other_err).is_none());
   }
 }

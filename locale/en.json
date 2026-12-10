@@ -74,5 +74,6 @@
   "Restoring the previous Hook…": "Restoring the previous Hook…",
   "Downloading file": "Downloading file",
   "Writing file": "Writing file",
-  "Patcher file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again.": "Patcher file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again."
+  "Patcher file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again.": "Patcher file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again.",
+  "Hook file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again.": "Hook file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again."
 }
