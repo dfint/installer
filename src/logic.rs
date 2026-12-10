@@ -1136,7 +1136,7 @@ fn format_patch_error(backend: PatcherBackend, error: &anyhow::Error) -> (String
 
 fn file_stage(label: String, path: &Path) -> String {
   let filename = path.file_name().unwrap_or(path.as_os_str());
-  format!("{label} — {}", filename.to_string_lossy())
+  format!("{label} {}", filename.to_string_lossy())
 }
 
 fn download_resource(url: &str, path: &Path, progress: &impl Fn(String)) -> Result<Vec<u8>> {
