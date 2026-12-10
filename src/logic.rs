@@ -828,28 +828,22 @@ impl App {
         let pending = game_dir.join(PATH_PATCH_PENDING);
         write_atomic(&pending, &[]).context("Mark Patch pending")?;
         if let Some(bytes) = new_patcher {
-          write_resource(&patcher_dest, &bytes, &progress)
-            .and_then(|()| {
-              if backend == PatcherBackend::Cli {
-                patcher::ensure_executable_permissions(&patcher_dest)
-                  .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))?;
-              }
-              patcher::verify_patcher_present(&patcher_dest)
-            })
-            .map_err(|err| {
-              if !patcher_dest.is_file()
-                && !err
-                  .chain()
-                  .any(|cause| cause.is::<patcher::PatcherMissingError>())
-              {
-                err.context(patcher::PatcherMissingError {
-                  path: patcher_dest.clone(),
-                })
-              } else {
-                err
-              }
-            })
-            .context("Install patcher")?;
+          write_resource(&patcher_dest, &bytes, &progress).context("Install patcher")?;
+          patcher::verify_patcher_present(&patcher_dest).context("Install patcher")?;
+          if backend == PatcherBackend::Cli {
+            patcher::ensure_executable_permissions(&patcher_dest)
+              .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))
+              .map_err(|err| {
+                if !patcher_dest.is_file() {
+                  err.context(patcher::PatcherMissingError {
+                    path: patcher_dest.clone(),
+                  })
+                } else {
+                  err
+                }
+              })
+              .context("Install patcher")?;
+          }
         }
         if need_dict {
           for (path, bytes) in &patch_resources {
@@ -1572,6 +1566,13 @@ mod tests {
 
     let ordinary_err = anyhow::anyhow!("Patcher CLI failed (exit status: 1)");
     let (display, log) = format_patch_error(PatcherBackend::Cli, &ordinary_err);
+    assert!(!display.contains(&expected_hint));
+    assert_eq!(display, log);
+
+    let write_err = anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::StorageFull, "no space left"))
+      .context("Write dfint-data/df_translation_cli")
+      .context("Install patcher");
+    let (display, log) = format_patch_error(PatcherBackend::Cli, &write_err);
     assert!(!display.contains(&expected_hint));
     assert_eq!(display, log);
   }
