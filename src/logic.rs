@@ -463,13 +463,9 @@ impl App {
   }
 
   fn report_patch_error(&mut self, error: anyhow::Error) {
-    let backend = match self.patcher_backend {
-      PatcherBackend::Cli => t!("CLI"),
-      PatcherBackend::Library => t!("Library"),
-    };
-    let message = format!("{backend}: {error:#}");
-    write_error_log(&message);
-    self.patch_error = Some(message);
+    let (display_message, log_message) = format_patch_error(self.patcher_backend, &error);
+    write_error_log(&log_message);
+    self.patch_error = Some(display_message);
   }
 
   fn report_io_or_error(&mut self, default_message: String, err: anyhow::Error) {
@@ -832,11 +828,28 @@ impl App {
         let pending = game_dir.join(PATH_PATCH_PENDING);
         write_atomic(&pending, &[]).context("Mark Patch pending")?;
         if let Some(bytes) = new_patcher {
-          write_resource(&patcher_dest, &bytes, &progress).context("Install patcher")?;
-          if backend == PatcherBackend::Cli {
-            patcher::ensure_executable_permissions(&patcher_dest)
-              .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))?;
-          }
+          write_resource(&patcher_dest, &bytes, &progress)
+            .and_then(|()| {
+              if backend == PatcherBackend::Cli {
+                patcher::ensure_executable_permissions(&patcher_dest)
+                  .with_context(|| format!("Set executable permissions on {}", patcher_dest.display()))?;
+              }
+              patcher::verify_patcher_present(&patcher_dest)
+            })
+            .map_err(|err| {
+              if !patcher_dest.is_file()
+                && !err
+                  .chain()
+                  .any(|cause| cause.is::<patcher::PatcherMissingError>())
+              {
+                err.context(patcher::PatcherMissingError {
+                  path: patcher_dest.clone(),
+                })
+              } else {
+                err
+              }
+            })
+            .context("Install patcher")?;
         }
         if need_dict {
           for (path, bytes) in &patch_resources {
@@ -1030,6 +1043,41 @@ fn locale_candidates(locale: &str) -> Vec<String> {
     candidates.push(primary.to_owned());
   }
   candidates
+}
+
+fn is_patcher_missing_or_blocked(error: &anyhow::Error) -> bool {
+  if error.is::<patcher::PatcherMissingError>() {
+    return true;
+  }
+
+  error.is::<patcher::PatcherStartError>()
+    && error.chain().any(|cause| {
+      cause
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io_err| {
+          matches!(
+            io_err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+          ) || matches!(io_err.raw_os_error(), Some(225 | 226))
+        })
+    })
+}
+
+fn format_patch_error(backend: PatcherBackend, error: &anyhow::Error) -> (String, String) {
+  let backend_label = match backend {
+    PatcherBackend::Cli => t!("CLI"),
+    PatcherBackend::Library => t!("Library"),
+  };
+  let details = format!("{backend_label}: {error:#}");
+  let display = if is_patcher_missing_or_blocked(error) {
+    let hint = t!(
+      "Patcher file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again."
+    );
+    format!("{hint}\n{details}")
+  } else {
+    details.clone()
+  };
+  (display, details)
 }
 
 fn file_stage(label: String, path: &Path) -> String {
@@ -1499,5 +1547,32 @@ mod tests {
     std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
     let error = clean_patch_artifacts(&exe, game.path(), PatcherBackend::Cli).unwrap_err();
     assert!(format!("{error:#}").contains("no patcher was found"));
+  }
+
+  #[test]
+  fn format_patch_error_explains_missing_or_blocked_patcher() {
+    let game = tempfile::tempdir().unwrap();
+    let expected_hint = t!(
+      "Patcher file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again."
+    );
+
+    for backend in [PatcherBackend::Cli, PatcherBackend::Library] {
+      let missing = patcher::patcher_path(game.path(), backend);
+      let err = patcher::clean(backend, &missing, game.path()).unwrap_err();
+      let (display, log) = format_patch_error(backend, &err);
+      assert!(display.contains(&expected_hint), "display was: {display}");
+      assert!(log.contains("Patcher file is missing"), "log was: {log}");
+    }
+
+    let blocked_err = anyhow::Error::new(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "blocked"))
+      .context("Failed to execute patcher CLI")
+      .context(patcher::PatcherStartError);
+    let (display, _) = format_patch_error(PatcherBackend::Cli, &blocked_err);
+    assert!(display.contains(&expected_hint));
+
+    let ordinary_err = anyhow::anyhow!("Patcher CLI failed (exit status: 1)");
+    let (display, log) = format_patch_error(PatcherBackend::Cli, &ordinary_err);
+    assert!(!display.contains(&expected_hint));
+    assert_eq!(display, log);
   }
 }

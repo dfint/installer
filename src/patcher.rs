@@ -35,7 +35,7 @@ fn installed_patchers(game_dir: &Path, preferred: PatcherBackend) -> impl Iterat
 }
 
 #[derive(Debug)]
-struct PatcherStartError;
+pub struct PatcherStartError;
 
 impl std::fmt::Display for PatcherStartError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -44,6 +44,40 @@ impl std::fmt::Display for PatcherStartError {
 }
 
 impl std::error::Error for PatcherStartError {}
+
+#[derive(Debug)]
+pub struct PatcherMissingError {
+  pub path: PathBuf,
+}
+
+impl std::fmt::Display for PatcherMissingError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "Patcher file is missing: {}", self.path.display())
+  }
+}
+
+impl std::error::Error for PatcherMissingError {}
+
+/// Verifies that the patcher file still exists on disk.
+pub fn verify_patcher_present(patcher_path: &Path) -> Result<()> {
+  if !patcher_path.is_file() {
+    return Err(anyhow::Error::new(PatcherMissingError {
+      path: patcher_path.to_path_buf(),
+    }));
+  }
+  Ok(())
+}
+
+fn wrap_start_error(err: anyhow::Error, patcher_path: &Path) -> anyhow::Error {
+  let err = if !patcher_path.is_file() {
+    err.context(PatcherMissingError {
+      path: patcher_path.to_path_buf(),
+    })
+  } else {
+    err
+  };
+  err.context(PatcherStartError)
+}
 
 pub fn clean_with_installed_patcher(game_dir: &Path, preferred: PatcherBackend) -> Result<()> {
   clean_with_installed_patcher_using(game_dir, preferred, clean)
@@ -226,9 +260,10 @@ fn run_single_game_library_fn(patcher_path: &Path, symbol: &'static [u8], game_d
 }
 
 fn run_cli(patcher_path: &Path, args: &[OsString]) -> Result<()> {
+  verify_patcher_present(patcher_path).context(PatcherStartError)?;
   ensure_executable_permissions(patcher_path)
     .with_context(|| format!("Set executable permissions on {}", patcher_path.display()))
-    .context(PatcherStartError)?;
+    .map_err(|err| wrap_start_error(err, patcher_path))?;
 
   let mut cmd = Command::new(patcher_path);
   cmd
@@ -246,7 +281,7 @@ fn run_cli(patcher_path: &Path, args: &[OsString]) -> Result<()> {
   let output = cmd
     .spawn()
     .with_context(|| format!("Failed to execute patcher CLI: {}", patcher_path.display()))
-    .context(PatcherStartError)?
+    .map_err(|err| wrap_start_error(err, patcher_path))?
     .wait_with_output()
     .with_context(|| format!("Wait for patcher CLI: {}", patcher_path.display()))?;
   if output.status.success() {
@@ -268,10 +303,11 @@ fn run_library<F>(patcher_path: &Path, operation: &str, call: F) -> Result<()>
 where
   F: FnOnce(&libloading::Library) -> Result<c_int>,
 {
+  verify_patcher_present(patcher_path).context(PatcherStartError)?;
   // SAFETY: Library path points to df_translation_library downloaded from update-data; handle is dropped before return.
   let lib = unsafe { libloading::Library::new(patcher_path) }
     .with_context(|| format!("Failed to load patcher library: {}", patcher_path.display()))
-    .context(PatcherStartError)?;
+    .map_err(|err| wrap_start_error(err, patcher_path))?;
   let log_path = patcher_path.with_file_name("df-translation-library.log");
   let previous_log_size = std::fs::metadata(&log_path).map_or(0, |metadata| metadata.len());
   // The Rust callback can fail while preparing arguments or resolving a symbol.
@@ -384,5 +420,16 @@ mod tests {
     assert_eq!(cstr.to_str().unwrap(), "dfint-data/hardcoded.csv");
     assert!(optional_ptr(&None).is_null());
     assert!(!optional_ptr(&Some(cstr)).is_null());
+  }
+
+  #[test]
+  fn missing_patcher_reports_patcher_missing_and_start_error() {
+    let game = tempfile::tempdir().unwrap();
+    for backend in [PatcherBackend::Cli, PatcherBackend::Library] {
+      let missing = patcher_path(game.path(), backend);
+      let err = clean(backend, &missing, game.path()).unwrap_err();
+      assert!(err.is::<PatcherStartError>());
+      assert!(err.chain().any(|cause| cause.is::<PatcherMissingError>()));
+    }
   }
 }
