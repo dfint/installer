@@ -304,6 +304,9 @@ where
   F: FnOnce(&libloading::Library) -> Result<c_int>,
 {
   verify_patcher_present(patcher_path).context(PatcherStartError)?;
+  std::fs::File::open(patcher_path)
+    .with_context(|| format!("Open patcher library: {}", patcher_path.display()))
+    .map_err(|err| wrap_start_error(err, patcher_path))?;
   // SAFETY: Library path points to df_translation_library downloaded from update-data; handle is dropped before return.
   let lib = unsafe { libloading::Library::new(patcher_path) }
     .with_context(|| format!("Failed to load patcher library: {}", patcher_path.display()))
@@ -431,5 +434,36 @@ mod tests {
       assert!(err.is::<PatcherStartError>());
       assert!(err.chain().any(|cause| cause.is::<PatcherMissingError>()));
     }
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn unreadable_library_reports_permission_denied_distinct_from_corrupt_library() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let game = tempfile::tempdir().unwrap();
+    let library = patcher_path(game.path(), PatcherBackend::Library);
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    std::fs::write(&library, b"not a shared library").unwrap();
+
+    let corrupt_err = clean(PatcherBackend::Library, &library, game.path()).unwrap_err();
+    assert!(corrupt_err.is::<PatcherStartError>());
+    assert!(!corrupt_err.chain().any(|cause| {
+      cause
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::PermissionDenied)
+    }));
+
+    std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&library).is_err() {
+      let blocked_err = clean(PatcherBackend::Library, &library, game.path()).unwrap_err();
+      assert!(blocked_err.is::<PatcherStartError>());
+      assert!(blocked_err.chain().any(|cause| {
+        cause
+          .downcast_ref::<std::io::Error>()
+          .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::PermissionDenied)
+      }));
+    }
+    let _ = std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o644));
   }
 }
