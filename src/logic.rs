@@ -274,6 +274,7 @@ impl App {
           self.patcher_metadata_loading = false;
           match result {
             Ok(metadata) => {
+              self.patcher_metadata_error = None;
               self.patcher_metadata = metadata;
               if self.bin.valid {
                 self
@@ -288,7 +289,8 @@ impl App {
               }
             }
             Err(err) => {
-              self.report_patch_error(err.context(t!("Unable to fetch patcher metadata...")));
+              let msg = self.format_and_log_patch_error(err.context(t!("Unable to fetch patcher metadata...")));
+              self.patcher_metadata_error = Some(msg);
             }
           }
         }
@@ -296,13 +298,15 @@ impl App {
           self.dict_v4_metadata_loading = false;
           match result {
             Ok(metadata) => {
+              self.dict_v4_metadata_error = None;
               self.dict_v4_metadata = metadata;
               self.dict_v4_metadata_live = true;
               self.sync_selected_language();
               self.refresh_local_state();
             }
             Err(err) => {
-              self.report_patch_error(err.context(t!("Unable to fetch dictionary metadata...")));
+              let msg = self.format_and_log_patch_error(err.context(t!("Unable to fetch dictionary metadata...")));
+              self.dict_v4_metadata_error = Some(msg);
             }
           }
         }
@@ -453,30 +457,52 @@ impl App {
     }
   }
 
-  pub fn reload_patch_metadata(&mut self) {
-    self.patch_error = None;
+  fn fetch_patcher_metadata(&mut self) {
+    self.patcher_metadata_error = None;
     let checksum = self.bin.checksum;
     let backend = self.patcher_backend;
-    let selected_language = self
-      .pending_saved_language
-      .clone()
-      .unwrap_or_else(|| self.selected_language.clone());
     self.patcher_metadata_loading = true;
-    self.dict_v4_metadata_loading = true;
     self.pool.execute(
       move || PatcherMetadata::from_url(URL_PATCHER_MANIFEST, backend, Some(checksum)),
       Message::PatcherMetadataLoaded,
     );
+  }
+
+  fn fetch_dict_v4_metadata(&mut self) {
+    self.dict_v4_metadata_error = None;
+    let selected_language = self
+      .pending_saved_language
+      .clone()
+      .unwrap_or_else(|| self.selected_language.clone());
+    self.dict_v4_metadata_loading = true;
     self.pool.execute(
       move || DictV4Metadata::from_url(URL_DICT_V4_MANIFEST, Some(selected_language)),
       Message::DictV4MetadataLoaded,
     );
   }
 
-  fn report_patch_error(&mut self, error: anyhow::Error) {
+  pub fn reload_patch_metadata(&mut self) {
+    self.fetch_patcher_metadata();
+    self.fetch_dict_v4_metadata();
+  }
+
+  pub fn retry_patch_metadata(&mut self) {
+    if self.patcher_metadata_error.is_some() || self.patcher_metadata.vec_manifests.is_empty() {
+      self.fetch_patcher_metadata();
+    }
+    if self.dict_v4_metadata_error.is_some() || self.dict_v4_metadata.vec_manifests.is_empty() {
+      self.fetch_dict_v4_metadata();
+    }
+  }
+
+  fn format_and_log_patch_error(&self, error: anyhow::Error) -> String {
     let (display_message, log_message) = format_patch_error(self.patcher_backend, &error);
     write_error_log(&log_message);
-    self.patch_error = Some(display_message);
+    display_message
+  }
+
+  fn report_patch_error(&mut self, error: anyhow::Error) {
+    self.patch_error = Some(self.format_and_log_patch_error(error));
   }
 
   fn report_hook_error(&mut self, err: anyhow::Error) {

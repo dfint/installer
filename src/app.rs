@@ -57,6 +57,8 @@ pub struct App {
   pub dict_v4_metadata: DictV4Metadata,
   pub patch_applied: bool,
   pub patch_error: Option<String>,
+  pub patcher_metadata_error: Option<String>,
+  pub dict_v4_metadata_error: Option<String>,
   pub progress: BTreeMap<ProgressKind, String>,
   pub external_backups_present: bool,
   pub bin: DfBinary,
@@ -101,6 +103,8 @@ impl Default for App {
       dict_v4_metadata: DictV4Metadata::default(),
       patch_applied: false,
       patch_error: None,
+      patcher_metadata_error: None,
+      dict_v4_metadata_error: None,
       progress: BTreeMap::new(),
       external_backups_present: false,
       bin: DfBinary::default(),
@@ -329,17 +333,31 @@ impl eframe::App for App {
       ui.add_space(20.);
 
       self.render_action_button(ui);
-      if self.mode == TranslationMode::Patch
-        && let Some(error) = &self.patch_error
-      {
-        egui::ScrollArea::vertical().max_height(85.).show(ui, |ui| {
-          ui.colored_label(COLOR_ERROR, error);
-        });
-        if (!self.patcher_metadata_loading && !self.dict_v4_metadata_loading)
-          && (self.patcher_metadata.vec_manifests.is_empty() || self.dict_v4_metadata.vec_manifests.is_empty())
-          && ui.button(t!("Retry loading Patch metadata")).clicked()
-        {
-          self.reload_patch_metadata();
+      if self.mode == TranslationMode::Patch {
+        let metadata_errors = [
+          self.patcher_metadata_error.as_deref(),
+          self.dict_v4_metadata_error.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        let combined_error = [self.patch_error.as_deref()]
+          .into_iter()
+          .flatten()
+          .chain(metadata_errors.iter().copied())
+          .collect::<Vec<_>>()
+          .join("\n\n");
+        if !combined_error.is_empty() {
+          egui::ScrollArea::vertical().max_height(85.).show(ui, |ui| {
+            ui.colored_label(COLOR_ERROR, combined_error);
+          });
+        }
+        let needs_metadata_retry = (!self.patcher_metadata_loading && !self.dict_v4_metadata_loading)
+          && (!metadata_errors.is_empty()
+            || self.patcher_metadata.vec_manifests.is_empty()
+            || self.dict_v4_metadata.vec_manifests.is_empty());
+        if needs_metadata_retry && ui.button(t!("Retry loading Patch metadata")).clicked() {
+          self.retry_patch_metadata();
         }
       }
     });
@@ -490,7 +508,7 @@ impl App {
       self.dict_v4_metadata.manifest.checksum,
       self.dict_v4_metadata_loading,
       self.dict_v4_metadata.vec_manifests.is_empty(),
-      self.patch_applied && self.patch_error.is_none(),
+      self.patch_applied,
     );
   }
 
