@@ -831,6 +831,7 @@ impl App {
     let game_dir = self.bin.dir.clone();
     let exe_path = self.bin.path.clone();
     let lib_path = self.bin.lib_path.clone();
+    let dfhooks_path = self.bin.dfhooks_path.clone();
     let patcher_dest = patcher::patcher_path(&game_dir, backend);
     let preserve_hook = self.hook_files_present() && !self.patch_backups_present();
 
@@ -879,7 +880,7 @@ impl App {
 
         progress(t!("Preparing to apply Patch…"));
         let hook_snapshot = preserve_hook
-          .then(|| snapshot_hook(&game_dir, &lib_path))
+          .then(|| snapshot_hook(&game_dir, &lib_path, &dfhooks_path))
           .transpose()?;
         let pending = game_dir.join(PATH_PATCH_PENDING);
         let language_stripped = game_dir.join(PATH_LANGUAGE_STRIPPED);
@@ -970,7 +971,7 @@ impl App {
             write_resource(path, bytes, &progress).context("Install font or encoding")?;
           }
           progress(t!("Finishing Patch installation…"));
-          remove_hook_specific_files(&game_dir, &lib_path).context("Remove Hook files")?;
+          remove_hook_specific_files(&game_dir, &lib_path, &dfhooks_path).context("Remove Hook files")?;
           remove_if_present(&pending)
         };
         match (apply(), hook_snapshot) {
@@ -1216,9 +1217,10 @@ struct HookFile {
   bytes: Option<Vec<u8>>,
 }
 
-fn snapshot_hook(game_dir: &Path, lib_path: &Path) -> Result<Vec<HookFile>> {
+fn snapshot_hook(game_dir: &Path, lib_path: &Path, dfhooks_path: &Path) -> Result<Vec<HookFile>> {
   let paths = [
     lib_path.to_path_buf(),
+    dfhooks_path.to_path_buf(),
     game_dir.join(PATH_CONFIG),
     game_dir.join(PATH_OFFSETS),
     game_dir.join(PATH_DICT),
@@ -1259,8 +1261,9 @@ fn remove_if_present(path: &Path) -> Result<()> {
   }
 }
 
-fn remove_hook_specific_files(game_dir: &Path, lib_path: &Path) -> Result<()> {
+fn remove_hook_specific_files(game_dir: &Path, lib_path: &Path, dfhooks_path: &Path) -> Result<()> {
   remove_if_present(lib_path)?;
+  remove_if_present(dfhooks_path)?;
   for name in [PATH_CONFIG, PATH_OFFSETS, PATH_DICT] {
     remove_if_present(&game_dir.join(name))?;
   }
@@ -1750,5 +1753,23 @@ mod tests {
     std::fs::remove_file(&stripped).unwrap();
     app.dict_v4_metadata.manifest.encoding = "/update-data/store/encodings/cp437.toml".into();
     assert!(app.compute_patch_applied());
+  }
+
+  #[test]
+  fn snapshot_and_remove_hook_files_cover_both_runtime_libraries() {
+    let game = tempfile::tempdir().unwrap();
+    let lib = game.path().join("dfint_hook.dll");
+    let dfhooks = game.path().join("dfhooks.dll");
+    std::fs::write(&lib, b"hook").unwrap();
+    std::fs::write(&dfhooks, b"dfhooks").unwrap();
+
+    let snapshot = snapshot_hook(game.path(), &lib, &dfhooks).unwrap();
+    remove_hook_specific_files(game.path(), &lib, &dfhooks).unwrap();
+    assert!(!lib.exists());
+    assert!(!dfhooks.exists());
+
+    restore_hook(snapshot).unwrap();
+    assert_eq!(std::fs::read(&lib).unwrap(), b"hook");
+    assert_eq!(std::fs::read(&dfhooks).unwrap(), b"dfhooks");
   }
 }
