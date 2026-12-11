@@ -39,11 +39,7 @@ pub struct ThreadPool<T> {
 impl<T: Send + 'static> ThreadPool<T> {
   pub fn new() -> Self {
     let (tx, rx) = channel::<T>();
-    ThreadPool {
-      tx,
-      rx,
-      egui_ctx: None,
-    }
+    ThreadPool { tx, rx, egui_ctx: None }
   }
 
   pub fn set_egui_ctx(&mut self, ctx: &egui::Context) {
