@@ -91,6 +91,7 @@ impl App {
     self.bin.valid
       && (self.patch_backups_present()
         || self.bin.dir.join(PATH_PATCH_PENDING).exists()
+        || self.bin.dir.join(PATH_LANGUAGE_STRIPPED).is_file()
         || self.bin.dir.join(PATH_PATCHER_CLI).is_file()
         || self.bin.dir.join(PATH_PATCHER_LIB).is_file()
         || self.bin.dir.join(PATH_HARDCODED_DICT).is_file()
@@ -134,11 +135,16 @@ impl App {
     {
       return false;
     }
-    let has_external_changes = self.dict_v4_metadata.manifest.objects_csv.is_some()
+    let has_external_csvs = self.dict_v4_metadata.manifest.objects_csv.is_some()
       || self.dict_v4_metadata.manifest.lua_csv.is_some()
-      || self.dict_v4_metadata.manifest.text_set_csv.is_some()
-      || self.dict_v4_metadata.manifest.strip_language_diacritics();
-    if has_external_changes && !self.external_backups_present {
+      || self.dict_v4_metadata.manifest.text_set_csv.is_some();
+    if has_external_csvs && !self.external_backups_present {
+      return false;
+    }
+    if self.dict_v4_metadata.manifest.strip_language_diacritics()
+      && !self.external_backups_present
+      && !self.bin.dir.join(PATH_LANGUAGE_STRIPPED).is_file()
+    {
       return false;
     }
     true
@@ -847,7 +853,9 @@ impl App {
           .then(|| snapshot_hook(&game_dir, &lib_path))
           .transpose()?;
         let pending = game_dir.join(PATH_PATCH_PENDING);
+        let language_stripped = game_dir.join(PATH_LANGUAGE_STRIPPED);
         write_atomic(&pending, &[]).context("Mark Patch pending")?;
+        remove_if_present(&language_stripped).context("Clear language-stripped marker")?;
         if let Some(bytes) = new_patcher {
           write_resource(&patcher_dest, &bytes, &progress).context("Install patcher")?;
           patcher::verify_patcher_present(&patcher_dest).context("Install patcher")?;
@@ -922,6 +930,9 @@ impl App {
             strip_language_diacritics,
           )
           .with_context(|| format!("Translate external files in {}", game_dir.display()))?;
+          if strip_language_diacritics {
+            write_atomic(&language_stripped, &[]).context("Mark language diacritics stripped")?;
+          }
 
           for stale in &stale_dicts {
             remove_if_present(stale).context("Remove stale dictionary")?;
@@ -941,7 +952,8 @@ impl App {
               (true, _) | (false, Ok(true)) => patcher::clean(backend, &patcher_dest, &game_dir),
               (false, Ok(false)) => Ok(()),
               (false, Err(scan_err)) => Err(scan_err),
-            };
+            }
+            .and_then(|()| remove_if_present(&language_stripped));
             let restored = restore_hook(snapshot);
             match (cleanup, restored) {
               (Ok(()), Ok(())) => Err(err.context("Patch failed; restored the previous Hook")),
@@ -1236,6 +1248,7 @@ fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
     PATH_TEXT_SET_DICT,
     PATH_PATCHER_LOG,
     PATH_PATCH_PENDING,
+    PATH_LANGUAGE_STRIPPED,
   ] {
     remove_if_present(&game_dir.join(rel))?;
   }
@@ -1251,6 +1264,7 @@ fn recover_stale_backup_and_clean_external(
   if has_external_backups(game_dir)? {
     patcher::clean_with_installed_patcher(game_dir, preferred_backend)?;
   }
+  remove_if_present(&game_dir.join(PATH_LANGUAGE_STRIPPED))?;
   remove_if_present(&game_dir.join(PATH_PATCH_PENDING))
 }
 
@@ -1673,7 +1687,7 @@ mod tests {
   }
 
   #[test]
-  fn non_cp437_encoding_requires_external_backups_even_without_external_csvs() {
+  fn non_cp437_encoding_requires_external_backups_or_stripped_marker_without_external_csvs() {
     let game = tempfile::tempdir().unwrap();
     let exe = game.path().join("dwarfort");
     std::fs::write(&exe, b"original").unwrap();
@@ -1691,6 +1705,17 @@ mod tests {
     assert!(app.compute_patch_applied());
 
     app.external_backups_present = false;
+    let stripped = game.path().join(PATH_LANGUAGE_STRIPPED);
+    std::fs::create_dir_all(stripped.parent().unwrap()).unwrap();
+    std::fs::write(&stripped, b"").unwrap();
+    assert!(app.compute_patch_applied());
+
+    let pending = game.path().join(PATH_PATCH_PENDING);
+    std::fs::write(&pending, b"").unwrap();
+    assert!(!app.compute_patch_applied());
+
+    std::fs::remove_file(&pending).unwrap();
+    std::fs::remove_file(&stripped).unwrap();
     app.dict_v4_metadata.manifest.encoding = "/update-data/store/encodings/cp437.toml".into();
     assert!(app.compute_patch_applied());
   }
