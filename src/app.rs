@@ -113,6 +113,7 @@ impl eframe::App for App {
   /// Processes pending state updates and renders the installer UI for the current frame.
   fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
     let ctx = ui.ctx().clone();
+    self.pool.set_egui_ctx(&ctx);
     // handle incoming messages from thread pool
     self.update_state();
     // close event

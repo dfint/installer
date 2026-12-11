@@ -36,7 +36,8 @@ fn main() -> Result<(), eframe::Error> {
     "DF localization installer",
     options,
     Box::new(|cc| {
-      let app = Box::<app::App>::default();
+      let mut app = Box::<app::App>::default();
+      app.pool.set_egui_ctx(&cc.egui_ctx);
       cc.egui_ctx.set_theme(app.settings.theme_preference());
       egui_extras::install_image_loaders(&cc.egui_ctx);
       Ok(app)
