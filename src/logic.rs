@@ -365,7 +365,7 @@ impl App {
           self.progress.remove(&ProgressKind::Patch);
           match result {
             Ok(_) => {
-              self.toast.success(t!("Patch translation updated"));
+              self.toast.success(t!("Patch applied"));
               if self.bin.valid {
                 self.bin = DfBinary::new(self.bin.path.clone());
               }
