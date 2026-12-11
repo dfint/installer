@@ -244,6 +244,9 @@ impl App {
           match result {
             Ok(metadata) => {
               self.hook_metadata = metadata;
+              if self.bin.valid {
+                self.hook_metadata.pick_df_checksum(self.bin.checksum);
+              }
               if self.mode == TranslationMode::Hook && self.hook_metadata.manifest.checksum == 0 && self.bin.valid {
                 error!(self, t!("This DF version is not supported"));
               }
