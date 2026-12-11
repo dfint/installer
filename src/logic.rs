@@ -377,6 +377,7 @@ impl App {
         Message::LocalizationDeleted(result) => {
           match result {
             Ok(_) => {
+              self.stale_cleanup_pending = false;
               if self.bin.valid {
                 self.bin = DfBinary::new(self.bin.path.clone());
               }
@@ -399,12 +400,14 @@ impl App {
           self.refresh_local_state();
           match result {
             Ok(_) => {
+              self.stale_cleanup_pending = false;
               self.patch_error = None;
               self
                 .toast
                 .success(t!("Stale backup archived and external files cleaned"));
             }
             Err(err) => {
+              self.stale_cleanup_pending = true;
               self.report_io_or_error(t!("Unable to clean up stale backup"), err);
             }
           }
@@ -1771,5 +1774,52 @@ mod tests {
     restore_hook(snapshot).unwrap();
     assert_eq!(std::fs::read(&lib).unwrap(), b"hook");
     assert_eq!(std::fs::read(&dfhooks).unwrap(), b"dfhooks");
+  }
+
+  #[test]
+  fn stale_cleanup_pending_persists_across_df_binary_rebuild_until_retry_succeeds() {
+    use sha2::{Digest, Sha256};
+
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"updated build").unwrap();
+    std::fs::write(DfBinary::backup_path_for(&exe), b"old original").unwrap();
+    let identity = [
+      Sha256::digest(b"old original"),
+      Sha256::digest(b"old original"),
+      Sha256::digest(b"old patched"),
+    ]
+    .concat();
+    std::fs::write(DfBinary::patch_id_path_for(&exe), identity).unwrap();
+    let init = game.path().join("data/init");
+    std::fs::create_dir_all(&init).unwrap();
+    std::fs::write(init.join("local.lua.bak.patch-id"), []).unwrap();
+
+    // First attempt archives the executable backup pair, then fails because no patcher is installed.
+    let err = recover_stale_backup_and_clean_external(&exe, game.path(), PatcherBackend::Cli).unwrap_err();
+    assert!(!DfBinary::backup_path_for(&exe).exists());
+    assert!(!DfBinary::patch_id_path_for(&exe).exists());
+
+    let mut app = App {
+      bin: DfBinary::new(exe.clone()),
+      loading: 1,
+      ..Default::default()
+    };
+    assert!(!app.bin.stale_executable_backup);
+    app.pool.sender().send(Message::StaleBackupRecovered(Err(err))).unwrap();
+    app.update_state();
+
+    assert!(app.stale_cleanup_pending);
+    assert_eq!(app.loading, 0);
+
+    // Retry skips already-archived executable backup and succeeds once external backups are gone.
+    std::fs::remove_file(init.join("local.lua.bak.patch-id")).unwrap();
+    let retry_result = recover_stale_backup_and_clean_external(&exe, game.path(), PatcherBackend::Cli);
+    assert!(retry_result.is_ok());
+
+    app.loading = 1;
+    app.pool.sender().send(Message::StaleBackupRecovered(retry_result)).unwrap();
+    app.update_state();
+    assert!(!app.stale_cleanup_pending);
   }
 }

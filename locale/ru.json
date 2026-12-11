@@ -75,5 +75,6 @@
   "Unable to clean up stale backup": "Не удалось очистить устаревшую резервную копию",
   "Stale executable backup will be moved to dfint-stale-backups without modifying the game.": "Устаревшая резервная копия исполняемого файла будет перенесена в dfint-stale-backups без изменения файлов игры.",
   "Patcher file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again.": "Файл патчера был удалён или заблокирован после загрузки (возможно, антивирусом). Добавьте папку игры в исключения антивируса и повторите попытку.",
-  "Hook file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again.": "Файл хука был удалён или заблокирован после загрузки (возможно, антивирусом). Добавьте папку игры в исключения антивируса и повторите попытку."
+  "Hook file was removed or blocked after download (possibly by antivirus). Add the game folder to antivirus exclusions and try again.": "Файл хука был удалён или заблокирован после загрузки (возможно, антивирусом). Добавьте папку игры в исключения антивируса и повторите попытку.",
+  "Retry stale backup cleanup": "Повторить очистку устаревших файлов"
 }
