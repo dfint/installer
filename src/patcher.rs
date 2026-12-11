@@ -113,7 +113,7 @@ pub fn ensure_executable_permissions(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut permissions = std::fs::metadata(path)?.permissions();
     let mode = permissions.mode();
-    if mode & 0o111 == 0 {
+    if mode & 0o100 == 0 {
       permissions.set_mode(mode | 0o755);
       std::fs::set_permissions(path, permissions)?;
     }
@@ -536,5 +536,28 @@ mod tests {
       translate_external_files(PatcherBackend::Cli, &missing_cli, game.path(), None, None, None, true).unwrap_err();
     assert!(err.is::<PatcherStartError>());
     assert!(err.chain().any(|cause| cause.is::<PatcherMissingError>()));
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn ensure_executable_permissions_checks_owner_execute_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let other_only = dir.path().join("other_only");
+    std::fs::write(&other_only, b"bin").unwrap();
+    std::fs::set_permissions(&other_only, std::fs::Permissions::from_mode(0o645)).unwrap();
+
+    ensure_executable_permissions(&other_only).unwrap();
+    let updated_mode = std::fs::metadata(&other_only).unwrap().permissions().mode() & 0o777;
+    assert_ne!(updated_mode & 0o100, 0);
+
+    let owner_exec = dir.path().join("owner_exec");
+    std::fs::write(&owner_exec, b"bin").unwrap();
+    std::fs::set_permissions(&owner_exec, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    ensure_executable_permissions(&owner_exec).unwrap();
+    let unchanged_mode = std::fs::metadata(&owner_exec).unwrap().permissions().mode() & 0o777;
+    assert_eq!(unchanged_mode, 0o700);
   }
 }
