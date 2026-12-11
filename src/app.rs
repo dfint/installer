@@ -1,7 +1,10 @@
 use eframe::egui::{
   Align, Button, CentralPanel, ComboBox, FontId, Grid, Image, Layout, Panel, Spinner, TextStyle, ThemePreference, Ui,
 };
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  path::PathBuf,
+};
 
 use crate::{
   constants::*,
@@ -61,7 +64,7 @@ pub struct App {
   pub dict_v4_metadata_error: Option<String>,
   pub progress: BTreeMap<ProgressKind, String>,
   pub external_backups_present: bool,
-  pub stale_cleanup_pending: bool,
+  pub stale_cleanup_pending_exes: BTreeSet<PathBuf>,
   pub bin: DfBinary,
   pub state: State,
 }
@@ -108,7 +111,7 @@ impl Default for App {
       dict_v4_metadata_error: None,
       progress: BTreeMap::new(),
       external_backups_present: false,
-      stale_cleanup_pending: false,
+      stale_cleanup_pending_exes: BTreeSet::new(),
       bin: DfBinary::default(),
       state: State::Startup,
     }
@@ -301,7 +304,7 @@ impl eframe::App for App {
             ui.colored_label(COLOR_ERROR, diagnostic);
             ui.end_row();
           }
-          if self.bin.stale_executable_backup || self.stale_cleanup_pending {
+          if self.bin.stale_executable_backup || self.has_stale_cleanup_pending() {
             ui.label("");
             ui.add_enabled_ui(self.loading == 0, |ui| {
               let label = if self.bin.stale_executable_backup {

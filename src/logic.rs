@@ -60,8 +60,8 @@ pub enum Message {
   DictUpdated(Result<()>),
   HookSwitchCompleted(Result<()>),
   PatchUpdated(Result<()>),
-  StaleBackupRecovered(Result<()>),
-  LocalizationDeleted(Result<()>),
+  StaleBackupRecovered((PathBuf, Result<()>)),
+  LocalizationDeleted((PathBuf, Result<()>)),
   StartupDataLoaded(StartupData),
   DfRunning(bool),
 }
@@ -148,6 +148,10 @@ impl App {
       return false;
     }
     true
+  }
+
+  pub fn has_stale_cleanup_pending(&self) -> bool {
+    self.bin.valid && self.stale_cleanup_pending_exes.contains(&self.bin.path)
   }
 
   /// Refreshes local checksums and cached patch status flags from disk.
@@ -374,11 +378,11 @@ impl App {
           };
           self.loading -= 1;
         }
-        Message::LocalizationDeleted(result) => {
+        Message::LocalizationDeleted((exe_path, result)) => {
           match result {
             Ok(_) => {
-              self.stale_cleanup_pending = false;
-              if self.bin.valid {
+              self.stale_cleanup_pending_exes.remove(&exe_path);
+              if self.bin.valid && self.bin.path == exe_path {
                 self.bin = DfBinary::new(self.bin.path.clone());
               }
               self.refresh_local_state();
@@ -393,21 +397,21 @@ impl App {
           };
           self.loading -= 1;
         }
-        Message::StaleBackupRecovered(result) => {
-          if self.bin.valid {
+        Message::StaleBackupRecovered((exe_path, result)) => {
+          if self.bin.valid && self.bin.path == exe_path {
             self.bin = DfBinary::new(self.bin.path.clone());
           }
           self.refresh_local_state();
           match result {
             Ok(_) => {
-              self.stale_cleanup_pending = false;
+              self.stale_cleanup_pending_exes.remove(&exe_path);
               self.patch_error = None;
               self
                 .toast
                 .success(t!("Stale backup archived and external files cleaned"));
             }
             Err(err) => {
-              self.stale_cleanup_pending = true;
+              self.stale_cleanup_pending_exes.insert(exe_path);
               self.report_io_or_error(t!("Unable to clean up stale backup"), err);
             }
           }
@@ -1019,7 +1023,10 @@ impl App {
     let preferred_backend = self.patcher_backend;
     self.loading += 1;
     self.pool.execute(
-      move || recover_stale_backup_and_clean_external(&exe_path, &game_dir, preferred_backend),
+      move || {
+        let result = recover_stale_backup_and_clean_external(&exe_path, &game_dir, preferred_backend);
+        (exe_path, result)
+      },
       Message::StaleBackupRecovered,
     );
   }
@@ -1037,16 +1044,19 @@ impl App {
     self.loading += 1;
     self.pool.execute(
       move || {
-        clean_patch_artifacts(&exe_path, &game_dir, preferred_backend)?;
-        let font_path = game_dir.join(PATH_FONT);
-        std::fs::write(&font_path, ORIGINAL_FONT).with_context(|| format!("Restore {}", font_path.display()))?;
-        remove_if_present(&lib_path)?;
-        let data_dir = game_dir.join(PATH_DATA);
-        match std::fs::remove_dir_all(&data_dir) {
-          Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-          result => result.with_context(|| format!("Remove {}", data_dir.display()))?,
-        }
-        Ok(())
+        let result = (|| {
+          clean_patch_artifacts(&exe_path, &game_dir, preferred_backend)?;
+          let font_path = game_dir.join(PATH_FONT);
+          std::fs::write(&font_path, ORIGINAL_FONT).with_context(|| format!("Restore {}", font_path.display()))?;
+          remove_if_present(&lib_path)?;
+          let data_dir = game_dir.join(PATH_DATA);
+          match std::fs::remove_dir_all(&data_dir) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            result => result.with_context(|| format!("Remove {}", data_dir.display()))?,
+          }
+          Ok(())
+        })();
+        (exe_path, result)
       },
       Message::LocalizationDeleted,
     );
@@ -1806,11 +1816,25 @@ mod tests {
       ..Default::default()
     };
     assert!(!app.bin.stale_executable_backup);
-    app.pool.sender().send(Message::StaleBackupRecovered(Err(err))).unwrap();
+    app
+      .pool
+      .sender()
+      .send(Message::StaleBackupRecovered((exe.clone(), Err(err))))
+      .unwrap();
     app.update_state();
 
-    assert!(app.stale_cleanup_pending);
+    assert!(app.has_stale_cleanup_pending());
     assert_eq!(app.loading, 0);
+
+    // Switching to another executable hides the retry action while keeping the first executable pending.
+    let other_game = tempfile::tempdir().unwrap();
+    let other_exe = other_game.path().join("dwarfort");
+    std::fs::write(&other_exe, b"other build").unwrap();
+    app.bin = DfBinary::new(other_exe);
+    assert!(!app.has_stale_cleanup_pending());
+
+    app.bin = DfBinary::new(exe.clone());
+    assert!(app.has_stale_cleanup_pending());
 
     // Retry skips already-archived executable backup and succeeds once external backups are gone.
     std::fs::remove_file(init.join("local.lua.bak.patch-id")).unwrap();
@@ -1818,8 +1842,12 @@ mod tests {
     assert!(retry_result.is_ok());
 
     app.loading = 1;
-    app.pool.sender().send(Message::StaleBackupRecovered(retry_result)).unwrap();
+    app
+      .pool
+      .sender()
+      .send(Message::StaleBackupRecovered((exe, retry_result)))
+      .unwrap();
     app.update_state();
-    assert!(!app.stale_cleanup_pending);
+    assert!(!app.has_stale_cleanup_pending());
   }
 }
