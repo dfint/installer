@@ -1577,13 +1577,16 @@ mod tests {
     std::fs::write(&patcher, b"patcher").unwrap();
 
     std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = std::fs::read_dir(&init).is_err();
     let scan_result = has_external_backups(game.path());
     let clean_result = clean_patch_artifacts(&game.path().join("dwarfort"), game.path(), PatcherBackend::Cli);
     std::fs::set_permissions(&init, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert!(scan_result.is_err());
-    assert!(clean_result.is_err());
-    assert!(patcher.is_file());
+    if unreadable {
+      assert!(scan_result.is_err());
+      assert!(clean_result.is_err());
+      assert!(patcher.is_file());
+    }
   }
 
   #[test]
