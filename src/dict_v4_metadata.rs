@@ -89,6 +89,19 @@ impl Manifest {
     }
     Ok(crc32fast::hash(&data))
   }
+
+  /// Returns whether `LANGUAGE` file diacritics should be stripped for this manifest's encoding.
+  ///
+  /// Only non-CP437 encodings need CP437 diacritics stripped from vanilla `LANGUAGE` files.
+  pub fn strip_language_diacritics(&self) -> bool {
+    let trimmed = self.encoding.trim();
+    if trimmed.is_empty() {
+      return false;
+    }
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let file_name = file_name.split(['?', '#']).next().unwrap_or(file_name);
+    !file_name.eq_ignore_ascii_case("cp437.toml")
+  }
 }
 
 #[derive(Default)]
@@ -193,5 +206,23 @@ mod tests {
     assert_eq!(stale, vec![dir.join(PATH_LUA_DICT), dir.join(PATH_TEXT_SET_DICT)]);
 
     let _ = std::fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn strip_language_diacritics_only_for_non_cp437_encodings() {
+    let make = |encoding: &str| Manifest {
+      encoding: encoding.into(),
+      ..Default::default()
+    };
+
+    assert!(!make("").strip_language_diacritics());
+    assert!(!make("   ").strip_language_diacritics());
+    assert!(!make("/update-data/store/encodings/cp437.toml").strip_language_diacritics());
+    assert!(!make("https://example.com/encodings/CP437.toml?v=1").strip_language_diacritics());
+
+    assert!(make("/update-data/store/encodings/cp866.toml").strip_language_diacritics());
+    assert!(make("/update-data/store/encodings/cp1251.toml").strip_language_diacritics());
+    assert!(make("/update-data/store/encodings/cp852.toml").strip_language_diacritics());
+    assert!(make("/update-data/store/encodings/viscii.toml").strip_language_diacritics());
   }
 }
