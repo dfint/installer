@@ -396,11 +396,17 @@ mod tests {
 
   #[test]
   fn patcher_path_and_discovery_respect_backend_preference() {
-    let dir = PathBuf::from("/tmp/df-test-game");
-    assert_eq!(patcher_path(&dir, PatcherBackend::Cli), dir.join(PATH_PATCHER_CLI));
-    assert_eq!(patcher_path(&dir, PatcherBackend::Library), dir.join(PATH_PATCHER_LIB));
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+      patcher_path(dir.path(), PatcherBackend::Cli),
+      dir.path().join(PATH_PATCHER_CLI)
+    );
+    assert_eq!(
+      patcher_path(dir.path(), PatcherBackend::Library),
+      dir.path().join(PATH_PATCHER_LIB)
+    );
     assert!(
-      installed_patchers(&dir, PatcherBackend::Cli)
+      installed_patchers(dir.path(), PatcherBackend::Cli)
         .next()
         .is_none()
     );
