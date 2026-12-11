@@ -134,10 +134,11 @@ impl App {
     {
       return false;
     }
-    let has_external_dicts = self.dict_v4_metadata.manifest.objects_csv.is_some()
+    let has_external_changes = self.dict_v4_metadata.manifest.objects_csv.is_some()
       || self.dict_v4_metadata.manifest.lua_csv.is_some()
-      || self.dict_v4_metadata.manifest.text_set_csv.is_some();
-    if has_external_dicts && !self.external_backups_present {
+      || self.dict_v4_metadata.manifest.text_set_csv.is_some()
+      || self.dict_v4_metadata.manifest.strip_language_diacritics();
+    if has_external_changes && !self.external_backups_present {
       return false;
     }
     true
@@ -907,7 +908,8 @@ impl App {
             .text_set_csv
             .as_ref()
             .map(|_| game_dir.join(PATH_TEXT_SET_DICT));
-          if objects.is_some() || lua.is_some() || text_set.is_some() {
+          let strip_language_diacritics = dict_manifest.strip_language_diacritics();
+          if objects.is_some() || lua.is_some() || text_set.is_some() || strip_language_diacritics {
             progress(t!("Translating external files…"));
           }
           patcher::translate_external_files(
@@ -917,6 +919,7 @@ impl App {
             objects.as_deref(),
             lua.as_deref(),
             text_set.as_deref(),
+            strip_language_diacritics,
           )
           .with_context(|| format!("Translate external files in {}", game_dir.display()))?;
 
@@ -1667,5 +1670,28 @@ mod tests {
 
     let other_err = anyhow::anyhow!("network error");
     assert!(hook_missing_error_message(&other_err).is_none());
+  }
+
+  #[test]
+  fn non_cp437_encoding_requires_external_backups_even_without_external_csvs() {
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"original").unwrap();
+
+    let mut app = App {
+      bin: DfBinary::new(exe),
+      ..App::default()
+    };
+    app.dict_v4_metadata.manifest.checksum = 42;
+    app.dict_v4_metadata.manifest.encoding = "/update-data/store/encodings/cp866.toml".into();
+
+    assert!(!app.compute_patch_applied());
+
+    app.external_backups_present = true;
+    assert!(app.compute_patch_applied());
+
+    app.external_backups_present = false;
+    app.dict_v4_metadata.manifest.encoding = "/update-data/store/encodings/cp437.toml".into();
+    assert!(app.compute_patch_applied());
   }
 }

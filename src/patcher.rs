@@ -13,7 +13,7 @@ use crate::{
 type PatchExecutableFileFn = unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char) -> c_int;
 type SinglePathFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type TranslateExternalFilesFn =
-  unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char) -> c_int;
+  unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char, bool) -> c_int;
 
 pub fn patcher_path(game_dir: &Path, backend: PatcherBackend) -> PathBuf {
   match backend {
@@ -166,7 +166,38 @@ pub fn restore_executable(backend: PatcherBackend, patcher_path: &Path, exe_path
   }
 }
 
-/// Translates vanilla RAW, TEXT_SET, and Lua files using the provided dictionaries.
+fn build_translate_external_files_cli_args(
+  game_dir: &Path,
+  objects_csv: Option<&Path>,
+  lua_csv: Option<&Path>,
+  text_set_csv: Option<&Path>,
+  strip_language_diacritics: bool,
+) -> Vec<OsString> {
+  let mut args = vec![
+    OsString::from("translate_external_files"),
+    OsString::from("--game"),
+    game_dir.as_os_str().to_os_string(),
+  ];
+  if let Some(raw) = objects_csv {
+    args.push(OsString::from("--raw_dictionary"));
+    args.push(raw.as_os_str().to_os_string());
+  }
+  if let Some(text_set) = text_set_csv {
+    args.push(OsString::from("--text_set_dictionary"));
+    args.push(text_set.as_os_str().to_os_string());
+  }
+  if let Some(lua) = lua_csv {
+    args.push(OsString::from("--lua_dictionary"));
+    args.push(lua.as_os_str().to_os_string());
+  }
+  if strip_language_diacritics {
+    args.push(OsString::from("--strip_language_diacritics"));
+  }
+  args
+}
+
+/// Translates vanilla RAW, TEXT_SET, and Lua files using the provided dictionaries
+/// and optionally strips CP437 diacritics from `LANGUAGE` files.
 pub fn translate_external_files(
   backend: PatcherBackend,
   patcher_path: &Path,
@@ -174,30 +205,21 @@ pub fn translate_external_files(
   objects_csv: Option<&Path>,
   lua_csv: Option<&Path>,
   text_set_csv: Option<&Path>,
+  strip_language_diacritics: bool,
 ) -> Result<()> {
-  if objects_csv.is_none() && lua_csv.is_none() && text_set_csv.is_none() {
+  if objects_csv.is_none() && lua_csv.is_none() && text_set_csv.is_none() && !strip_language_diacritics {
     return Ok(());
   }
 
   match backend {
     PatcherBackend::Cli => {
-      let mut args = vec![
-        OsString::from("translate_external_files"),
-        OsString::from("--game"),
-        game_dir.as_os_str().to_os_string(),
-      ];
-      if let Some(raw) = objects_csv {
-        args.push(OsString::from("--raw_dictionary"));
-        args.push(raw.as_os_str().to_os_string());
-      }
-      if let Some(text_set) = text_set_csv {
-        args.push(OsString::from("--text_set_dictionary"));
-        args.push(text_set.as_os_str().to_os_string());
-      }
-      if let Some(lua) = lua_csv {
-        args.push(OsString::from("--lua_dictionary"));
-        args.push(lua.as_os_str().to_os_string());
-      }
+      let args = build_translate_external_files_cli_args(
+        game_dir,
+        objects_csv,
+        lua_csv,
+        text_set_csv,
+        strip_language_diacritics,
+      );
       run_cli(patcher_path, &args)
     }
     PatcherBackend::Library => run_library(patcher_path, "translate_external_files", |lib| {
@@ -213,6 +235,7 @@ pub fn translate_external_files(
           optional_ptr(&raw),
           optional_ptr(&text_set),
           optional_ptr(&lua),
+          strip_language_diacritics,
         )
       })
     }),
@@ -465,5 +488,47 @@ mod tests {
       }));
     }
     let _ = std::fs::set_permissions(&library, std::fs::Permissions::from_mode(0o644));
+  }
+
+  #[test]
+  fn translate_external_files_cli_args_include_strip_flag_when_enabled() {
+    let game = Path::new("/tmp/df");
+    let raw = Path::new("/tmp/df/objects.csv");
+
+    let without_strip = build_translate_external_files_cli_args(game, Some(raw), None, None, false);
+    assert_eq!(
+      without_strip,
+      vec![
+        OsString::from("translate_external_files"),
+        OsString::from("--game"),
+        OsString::from("/tmp/df"),
+        OsString::from("--raw_dictionary"),
+        OsString::from("/tmp/df/objects.csv"),
+      ]
+    );
+
+    let with_strip = build_translate_external_files_cli_args(game, None, None, None, true);
+    assert_eq!(
+      with_strip,
+      vec![
+        OsString::from("translate_external_files"),
+        OsString::from("--game"),
+        OsString::from("/tmp/df"),
+        OsString::from("--strip_language_diacritics"),
+      ]
+    );
+  }
+
+  #[test]
+  fn translate_external_files_runs_without_csvs_only_when_stripping_diacritics() {
+    let game = tempfile::tempdir().unwrap();
+    let missing_cli = patcher_path(game.path(), PatcherBackend::Cli);
+
+    translate_external_files(PatcherBackend::Cli, &missing_cli, game.path(), None, None, None, false).unwrap();
+
+    let err =
+      translate_external_files(PatcherBackend::Cli, &missing_cli, game.path(), None, None, None, true).unwrap_err();
+    assert!(err.is::<PatcherStartError>());
+    assert!(err.chain().any(|cause| cause.is::<PatcherMissingError>()));
   }
 }
