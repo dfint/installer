@@ -33,11 +33,14 @@ env_logger = { version = "0.11.11", default-features = false }
 exe = "0.5.7"
 rfd = "0.17.2"
 include_dir = "0.7.4"
+libloading = "0.8"
 memchr = "2"
 serde = "1.0.229"
 serde_derive = "1.0.229"
 serde_json = "1.0.151"
+sha2 = "0.9.9"
 static_init = "1.0.4"
 sys-locale = "0.3.2"
 sysinfo = { version = "0.40.0", default-features = false, features = ["system"] }
+tempfile = "3.10.1"
 ureq = { version = "3.4.2", features = ["json"] }

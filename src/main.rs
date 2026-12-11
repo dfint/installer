@@ -12,10 +12,13 @@ mod cache;
 mod constants;
 mod df_binary;
 mod dict_metadata;
+mod dict_v4_metadata;
 mod fetch;
 mod hook_metadata;
 mod localization;
 mod logic;
+mod patcher;
+mod patcher_metadata;
 mod settings;
 mod thread_pool;
 mod utils;
@@ -24,7 +27,7 @@ fn main() -> Result<(), eframe::Error> {
   env_logger::init();
   let options = eframe::NativeOptions {
     viewport: egui::ViewportBuilder::default()
-      .with_inner_size([720., 450.])
+      .with_inner_size([720., 500.])
       .with_resizable(false)
       .with_icon(eframe::icon_data::from_png_bytes(APP_ICON).unwrap()),
     ..Default::default()
@@ -33,7 +36,8 @@ fn main() -> Result<(), eframe::Error> {
     "DF localization installer",
     options,
     Box::new(|cc| {
-      let app = Box::<app::App>::default();
+      let mut app = Box::<app::App>::default();
+      app.pool.set_egui_ctx(&cc.egui_ctx);
       cc.egui_ctx.set_theme(app.settings.theme_preference());
       egui_extras::install_image_loaders(&cc.egui_ctx);
       Ok(app)

@@ -1,7 +1,6 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{
   io::Read,
-  path::PathBuf,
   sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -29,7 +28,9 @@ pub fn fetch_json<T: for<'de> serde::Deserialize<'de>>(path: &str) -> Result<T> 
   let url = format!("{}{}", base_url, path);
 
   match ureq::get(&url).call() {
-    Ok(res) => Ok(serde_json::from_reader(res.into_body().into_reader()).unwrap()),
+    Ok(res) => {
+      serde_json::from_reader(res.into_body().into_reader()).with_context(|| format!("Invalid metadata from {url}"))
+    }
     Err(e) => {
       if get_base_url() == base_url {
         switch_to_next_base_url();
@@ -40,7 +41,7 @@ pub fn fetch_json<T: for<'de> serde::Deserialize<'de>>(path: &str) -> Result<T> 
         return fetch_json(path);
       }
 
-      Err(anyhow::Error::from(e))
+      Err(anyhow::Error::from(e).context(url))
     }
   }
 }
@@ -52,7 +53,11 @@ pub fn fetch_bytes(path: &str) -> Result<Vec<u8>> {
   match ureq::get(&url).call() {
     Ok(res) => {
       let mut bytes = Vec::new();
-      res.into_body().into_reader().read_to_end(&mut bytes)?;
+      res
+        .into_body()
+        .into_reader()
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Read response from {url}"))?;
       Ok(bytes)
     }
     Err(e) => {
@@ -65,20 +70,39 @@ pub fn fetch_bytes(path: &str) -> Result<Vec<u8>> {
         return fetch_bytes(path);
       }
 
-      Err(anyhow::Error::from(e))
+      Err(anyhow::Error::from(e).context(url))
     }
   }
 }
 
-fn download_to_file(url: &str, file: &PathBuf) -> Result<()> {
-  let data: Vec<u8> = fetch::fetch_bytes(url)?;
-  std::fs::write(file, &data)?;
+pub fn download_bytes(url: &str) -> Result<Vec<u8>> {
+  fetch::fetch_bytes(url).with_context(|| format!("Download {url}"))
+}
+
+pub fn verify_checksum(expected: u32, actual: u32) -> Result<()> {
+  anyhow::ensure!(
+    actual == expected,
+    "CRC32 mismatch (expected {expected:08x}, got {actual:08x})"
+  );
   Ok(())
 }
 
-pub fn batch_download_to_file(items: Vec<(String, PathBuf)>) -> Result<()> {
-  for (url, file) in items {
-    download_to_file(&url, &file)?;
-  }
-  Ok(())
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<()> {
+  use std::io::Write;
+
+  let write = || -> Result<()> {
+    let parent = path
+      .parent()
+      .context("Destination has no parent directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(data)?;
+    match std::fs::metadata(path) {
+      Ok(metadata) => file.as_file().set_permissions(metadata.permissions())?,
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+      Err(err) => return Err(err.into()),
+    }
+    file.persist(path)?;
+    Ok(())
+  };
+  write().with_context(|| format!("Write {}", path.display()))
 }

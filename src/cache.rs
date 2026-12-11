@@ -3,15 +3,29 @@ use anyhow::Result;
 use crate::{
   constants::PATH_CACHE_FILE,
   dict_metadata::{DictMetadata, Manifest as DictManifest},
+  dict_v4_metadata::{DictV4Metadata, Manifest as DictV4Manifest},
   hook_metadata::{HookMetadata, Manifest as HookManifest},
+  patcher_metadata::{Manifest as PatcherManifest, PatcherMetadata},
 };
 
+pub struct CachedMetadata {
+  pub hook: HookMetadata,
+  pub dict: DictMetadata,
+  pub patcher: PatcherMetadata,
+  pub dict_v4: DictV4Metadata,
+}
+
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Cache {
   pub hook_manifest: HookManifest,
   pub vec_hook_manifests: Vec<HookManifest>,
   pub dict_manifest: DictManifest,
   pub vec_dict_manifests: Vec<DictManifest>,
+  pub patcher_manifest: PatcherManifest,
+  pub vec_patcher_manifests: Vec<PatcherManifest>,
+  pub dict_v4_manifest: DictV4Manifest,
+  pub vec_dict_v4_manifests: Vec<DictV4Manifest>,
 }
 
 impl Cache {
@@ -25,18 +39,26 @@ impl Cache {
     Ok(())
   }
 
-  pub fn load_metadata() -> (HookMetadata, DictMetadata) {
+  pub fn load_metadata() -> CachedMetadata {
     let cache = Self::load().unwrap_or_default();
-    (
-      HookMetadata {
+    CachedMetadata {
+      hook: HookMetadata {
         manifest: cache.hook_manifest,
         vec_manifests: cache.vec_hook_manifests,
       },
-      DictMetadata {
+      dict: DictMetadata {
         manifest: cache.dict_manifest,
         vec_manifests: cache.vec_dict_manifests,
       },
-    )
+      patcher: PatcherMetadata {
+        manifest: cache.patcher_manifest,
+        vec_manifests: cache.vec_patcher_manifests,
+      },
+      dict_v4: DictV4Metadata {
+        manifest: cache.dict_v4_manifest,
+        vec_manifests: cache.vec_dict_v4_manifests,
+      },
+    }
   }
 }
 

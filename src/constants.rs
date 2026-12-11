@@ -21,6 +21,8 @@ pub const BASE_URL: [&'static str; 2] = [
 
 pub const URL_HOOK_MANIFEST: &'static str = "/update-data/metadata/hook_v3.json";
 pub const URL_DICT_MANIFEST: &'static str = "/update-data/metadata/dict_v3.json";
+pub const URL_PATCHER_MANIFEST: &'static str = "/update-data/metadata/patcher.json";
+pub const URL_DICT_V4_MANIFEST: &'static str = "/update-data/metadata/dict_v4.json";
 pub const URL_BUGS: &'static str = "https://github.com/dfint/installer/issues";
 pub const URL_TRANSIFEX: &'static str =
   "https://explore.transifex.com/dwarf-fortress-translation/dwarf-fortress-steam/";
@@ -29,8 +31,23 @@ pub const PATH_DATA: &'static str = "dfint-data";
 pub const PATH_CONFIG: &'static str = "dfint-data/config.toml";
 pub const PATH_OFFSETS: &'static str = "dfint-data/offsets.toml";
 pub const PATH_DICT: &'static str = "dfint-data/dictionary.csv";
+pub const PATH_HARDCODED_DICT: &'static str = "dfint-data/hardcoded.csv";
+pub const PATH_OBJECTS_DICT: &'static str = "dfint-data/objects.csv";
+pub const PATH_LUA_DICT: &'static str = "dfint-data/lua.csv";
+pub const PATH_TEXT_SET_DICT: &'static str = "dfint-data/text_set.csv";
 pub const PATH_FONT: &'static str = "data/art/curses_640x300.png";
 pub const PATH_ENCODING: &'static str = "dfint-data/encoding.toml";
+#[cfg(windows)]
+pub const PATH_PATCHER_CLI: &'static str = "dfint-data/df_translation_cli.exe";
+#[cfg(not(windows))]
+pub const PATH_PATCHER_CLI: &'static str = "dfint-data/df_translation_cli";
+#[cfg(windows)]
+pub const PATH_PATCHER_LIB: &'static str = "dfint-data/df_translation_library.dll";
+#[cfg(not(windows))]
+pub const PATH_PATCHER_LIB: &'static str = "dfint-data/libdf_translation_library.so";
+pub const PATH_PATCH_PENDING: &str = "dfint-data/patch.pending";
+pub const PATH_LANGUAGE_STRIPPED: &str = "dfint-data/language.stripped";
+pub const PATH_PATCHER_LOG: &'static str = "dfint-data/df-translation-library.log";
 
 pub const COLOR_UP_TO_DATE: Color32 = Color32::from_rgb(67, 160, 71);
 pub const COLOR_UPDATE_AVAILABLE: Color32 = Color32::from_rgb(230, 184, 0);
