@@ -966,8 +966,7 @@ impl App {
             )
             .with_context(|| format!("Patch {} using {}", exe_path.display(), dictionary.display()))?;
             if hybrid {
-              let untranslated_bytes = std::fs::read(&untranslated_tmp)
-                .with_context(|| format!("Read untranslated dictionary {}", untranslated_tmp.display()))?;
+              let untranslated_bytes = read_optional_bytes(&untranslated_tmp)?;
               write_atomic(&dict_path, &untranslated_bytes)
                 .with_context(|| format!("Write {}", dict_path.display()))?;
               remove_if_present(&untranslated_tmp).context("Clean up temporary untranslated dictionary")?;
@@ -1319,6 +1318,14 @@ fn restore_hook(snapshot: Vec<HookFile>) -> Result<()> {
   first_error.map_or(Ok(()), Err)
 }
 
+/// Reads `path`, returning empty bytes when the patcher omits an empty untranslated report.
+fn read_optional_bytes(path: &Path) -> Result<Vec<u8>> {
+  match std::fs::read(path) {
+    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+    result => result.with_context(|| format!("Read untranslated dictionary {}", path.display())),
+  }
+}
+
 fn remove_if_present(path: &Path) -> Result<()> {
   match std::fs::remove_file(path) {
     Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1652,6 +1659,17 @@ mod tests {
     assert_eq!(app.pick_system_language("pt-BR").as_deref(), Some("Português (Brasil)"));
     assert_eq!(app.pick_system_language("en-US").as_deref(), Some("English"));
     assert_eq!(app.pick_system_language("fr-FR"), None);
+  }
+
+  #[test]
+  fn read_optional_bytes_returns_empty_when_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.csv");
+    assert!(read_optional_bytes(&missing).unwrap().is_empty());
+
+    let present = dir.path().join("present.csv");
+    std::fs::write(&present, b"orig,trans\n").unwrap();
+    assert_eq!(read_optional_bytes(&present).unwrap(), b"orig,trans\n");
   }
 
   #[test]
