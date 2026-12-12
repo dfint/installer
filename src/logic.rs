@@ -848,7 +848,7 @@ impl App {
     let need_patcher = self.patcher_checksum != patcher_manifest.file_checksum || !patcher_dest.is_file();
     let need_dict = self.dict_v4_checksum != dict_manifest.checksum;
 
-    let hook_binary_paths = need_hook.then(|| [lib_path.clone(), dfhooks_path.clone()]);
+    let hook_binary_paths = hybrid.then(|| [lib_path.clone(), dfhooks_path.clone()]);
     let hook_downloads = need_hook.then(|| {
       vec![
         (hook_manifest.lib, lib_path.clone()),
