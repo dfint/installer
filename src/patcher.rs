@@ -294,7 +294,6 @@ fn run_cli(patcher_path: &Path, args: &[OsString]) -> Result<()> {
     .map_err(|err| wrap_start_error(err, patcher_path))?;
 
   let log_path = patcher_log_path(patcher_path);
-  let previous_log_size = std::fs::metadata(&log_path).map_or(0, |metadata| metadata.len());
 
   let mut cmd = Command::new(patcher_path);
   cmd
@@ -321,10 +320,14 @@ fn run_cli(patcher_path: &Path, args: &[OsString]) -> Result<()> {
     return Ok(());
   }
 
-  let stderr = String::from_utf8_lossy(&output.stderr);
-  let stdout = String::from_utf8_lossy(&output.stdout);
-  let log_tail = read_patcher_log_tail(&log_path, previous_log_size);
-  let details = format_cli_failure_details(output.status, &stdout, &stderr, log_tail.as_deref());
+  let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+  let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+  let details = match (stdout.is_empty(), stderr.is_empty()) {
+    (false, false) => format!("{stderr}\n{stdout}"),
+    (true, false) => stderr,
+    (false, true) => stdout,
+    (true, true) => format!("exit status {}", output.status),
+  };
   bail!("Patcher CLI failed ({}): {}", output.status, details);
 }
 
@@ -375,31 +378,6 @@ where
     }
     2 => bail!("Patcher library {operation} reported missing required argument (code 2)"),
     other => bail!("Patcher library {operation} returned unexpected status {other}"),
-  }
-}
-
-fn format_cli_failure_details(
-  status: std::process::ExitStatus,
-  stdout: &str,
-  stderr: &str,
-  log_tail: Option<&str>,
-) -> String {
-  let mut parts = Vec::new();
-  let stderr = stderr.trim();
-  if !stderr.is_empty() {
-    parts.push(stderr);
-  }
-  let stdout = stdout.trim();
-  if !stdout.is_empty() {
-    parts.push(stdout);
-  }
-  if let Some(tail) = log_tail.map(str::trim).filter(|tail| !tail.is_empty()) {
-    parts.push(tail);
-  }
-  if parts.is_empty() {
-    format!("exit status {status}")
-  } else {
-    parts.join("\n")
   }
 }
 
@@ -609,25 +587,23 @@ mod tests {
 
   #[cfg(unix)]
   #[test]
-  fn run_cli_passes_log_file_before_command_and_reads_log_tail_on_failure() {
+  fn run_cli_passes_log_file_before_command() {
     use std::os::unix::fs::PermissionsExt;
 
     let game = tempfile::tempdir().unwrap();
     let cli = patcher_path(game.path(), PatcherBackend::Cli);
-    let log_path = patcher_log_path(&cli);
+    let expected_log = patcher_log_path(&cli);
     std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
-    std::fs::write(&log_path, "2026-01-01T00:00:00Z | old: entry\n").unwrap();
     std::fs::write(
       &cli,
-      "#!/bin/sh\nif [ \"$1\" != \"--log_file\" ] || [ \"$3\" != \"clean\" ]; then exit 9; fi\nprintf '2026-01-01T00:00:01Z | clean: FileNotFound: missing\\n' >> \"$2\"\necho \"cli stderr\" >&2\nexit 1\n",
+      format!(
+        "#!/bin/sh\nif [ \"$1\" != \"--log_file\" ] || [ \"$2\" != \"{}\" ] || [ \"$3\" != \"clean\" ]; then exit 9; fi\n",
+        expected_log.display()
+      ),
     )
     .unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let err = clean(PatcherBackend::Cli, &cli, game.path()).unwrap_err();
-    let msg = format!("{err:#}");
-    assert!(msg.contains("cli stderr"), "unexpected error: {msg}");
-    assert!(msg.contains("clean: FileNotFound: missing"), "unexpected error: {msg}");
-    assert!(!msg.contains("old: entry"), "unexpected error: {msg}");
+    clean(PatcherBackend::Cli, &cli, game.path()).unwrap();
   }
 }
