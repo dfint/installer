@@ -11,6 +11,7 @@ use crate::{
 };
 
 type PatchExecutableFileFn = unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char) -> c_int;
+type SetLogFileFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type SinglePathFn = unsafe extern "C" fn(*const c_char) -> c_int;
 type TranslateExternalFilesFn =
   unsafe extern "C" fn(*const c_char, *const c_char, *const c_char, *const c_char, bool) -> c_int;
@@ -20,6 +21,10 @@ pub fn patcher_path(game_dir: &Path, backend: PatcherBackend) -> PathBuf {
     PatcherBackend::Cli => game_dir.join(PATH_PATCHER_CLI),
     PatcherBackend::Library => game_dir.join(PATH_PATCHER_LIB),
   }
+}
+
+fn patcher_log_path(patcher_path: &Path) -> PathBuf {
+  patcher_path.with_file_name("df-translation-library.log")
 }
 
 /// Finds installed backends in preferred-first order.
@@ -288,8 +293,12 @@ fn run_cli(patcher_path: &Path, args: &[OsString]) -> Result<()> {
     .with_context(|| format!("Set executable permissions on {}", patcher_path.display()))
     .map_err(|err| wrap_start_error(err, patcher_path))?;
 
+  let log_path = patcher_log_path(patcher_path);
+
   let mut cmd = Command::new(patcher_path);
   cmd
+    .arg("--log_file")
+    .arg(&log_path)
     .args(args)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
@@ -334,19 +343,34 @@ where
   let lib = unsafe { libloading::Library::new(patcher_path) }
     .with_context(|| format!("Failed to load patcher library: {}", patcher_path.display()))
     .map_err(|err| wrap_start_error(err, patcher_path))?;
-  let log_path = patcher_path.with_file_name("df-translation-library.log");
+  let log_path = patcher_log_path(patcher_path);
   let previous_log_size = std::fs::metadata(&log_path).map_or(0, |metadata| metadata.len());
+  let log_path_cstr = path_to_cstring(&log_path).context(PatcherStartError)?;
+  // SAFETY: Symbol signature matches `set_log_file` in df-translation-library C ABI.
+  let set_log_file: libloading::Symbol<SetLogFileFn> = unsafe { lib.get(b"set_log_file\0") }
+    .with_context(|| format!("Resolve set_log_file in {}", patcher_path.display()))
+    .context(PatcherStartError)?;
+  if unsafe { set_log_file(log_path_cstr.as_ptr()) } != 0 {
+    return Err(anyhow::anyhow!(
+      "Failed to configure patcher library log file: {}",
+      log_path.display()
+    ))
+    .context(PatcherStartError);
+  }
   // The Rust callback can fail while preparing arguments or resolving a symbol.
   // Once the C function is called, its status is returned as an integer.
   let code = call(&lib)
     .with_context(|| format!("Call patcher library operation {operation}"))
     .context(PatcherStartError)?;
+  unsafe {
+    let _ = set_log_file(std::ptr::null());
+  }
   drop(lib);
 
   match code {
     0 => Ok(()),
     1 => {
-      let log_tail = read_library_log_tail(&log_path, previous_log_size);
+      let log_tail = read_patcher_log_tail(&log_path, previous_log_size);
       match log_tail {
         Some(tail) => bail!("Patcher library {operation} failed (code 1): {tail}"),
         None => bail!("Patcher library {operation} failed (code 1)"),
@@ -370,7 +394,7 @@ fn optional_ptr(path: &Option<CString>) -> *const c_char {
     .map_or(std::ptr::null(), |value| value.as_ptr())
 }
 
-fn read_library_log_tail(log_path: &Path, previous_size: u64) -> Option<String> {
+fn read_patcher_log_tail(log_path: &Path, previous_size: u64) -> Option<String> {
   use std::io::{Read, Seek, SeekFrom};
 
   let mut file = std::fs::File::open(log_path).ok()?;
@@ -559,5 +583,27 @@ mod tests {
     ensure_executable_permissions(&owner_exec).unwrap();
     let unchanged_mode = std::fs::metadata(&owner_exec).unwrap().permissions().mode() & 0o777;
     assert_eq!(unchanged_mode, 0o700);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn run_cli_passes_log_file_before_command() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let game = tempfile::tempdir().unwrap();
+    let cli = patcher_path(game.path(), PatcherBackend::Cli);
+    let expected_log = patcher_log_path(&cli);
+    std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    std::fs::write(
+      &cli,
+      format!(
+        "#!/bin/sh\nif [ \"$1\" != \"--log_file\" ] || [ \"$2\" != \"{}\" ] || [ \"$3\" != \"clean\" ]; then exit 9; fi\n",
+        expected_log.display()
+      ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    clean(PatcherBackend::Cli, &cli, game.path()).unwrap();
   }
 }
