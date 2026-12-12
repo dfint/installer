@@ -1017,9 +1017,9 @@ impl App {
               for (path, bytes) in &hook_resources {
                 write_resource(path, bytes, &progress)?;
               }
-              if let Some(paths) = &hook_binary_paths {
-                verify_hook_files_present(paths)?;
-              }
+            }
+            if let Some(paths) = &hook_binary_paths {
+              verify_hook_files_present(paths)?;
             }
           } else {
             progress(t!("Finishing Patch installation…"));
