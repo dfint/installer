@@ -31,6 +31,7 @@ pub const PATH_DATA: &'static str = "dfint-data";
 pub const PATH_CONFIG: &'static str = "dfint-data/config.toml";
 pub const PATH_OFFSETS: &'static str = "dfint-data/offsets.toml";
 pub const PATH_DICT: &'static str = "dfint-data/dictionary.csv";
+pub const PATH_DICT_UNTRANSLATED_TMP: &str = "dfint-data/dictionary.csv.untranslated";
 pub const PATH_HARDCODED_DICT: &'static str = "dfint-data/hardcoded.csv";
 pub const PATH_OBJECTS_DICT: &'static str = "dfint-data/objects.csv";
 pub const PATH_LUA_DICT: &'static str = "dfint-data/lua.csv";
