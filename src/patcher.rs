@@ -348,7 +348,11 @@ where
     .with_context(|| format!("Resolve set_log_file in {}", patcher_path.display()))
     .context(PatcherStartError)?;
   if unsafe { set_log_file(log_path_cstr.as_ptr()) } != 0 {
-    bail!("Failed to configure patcher library log file: {}", log_path.display());
+    return Err(anyhow::anyhow!(
+      "Failed to configure patcher library log file: {}",
+      log_path.display()
+    ))
+    .context(PatcherStartError);
   }
   // The Rust callback can fail while preparing arguments or resolving a symbol.
   // Once the C function is called, its status is returned as an integer.
