@@ -128,30 +128,48 @@ pub fn ensure_executable_permissions(path: &Path) -> Result<()> {
   Ok(())
 }
 
-/// Patches the game executable in place using `hardcoded_csv`.
+fn build_patch_executable_cli_args(
+  exe_path: &Path,
+  hardcoded_csv: &Path,
+  untranslated_csv: Option<&Path>,
+) -> Vec<OsString> {
+  let mut args = vec![
+    OsString::from("patch_executable"),
+    OsString::from("--source"),
+    exe_path.as_os_str().to_os_string(),
+    OsString::from("--dictionary"),
+    hardcoded_csv.as_os_str().to_os_string(),
+  ];
+  if let Some(untranslated) = untranslated_csv {
+    args.push(OsString::from("--untranslated"));
+    args.push(untranslated.as_os_str().to_os_string());
+  }
+  args
+}
+
+/// Patches the game executable in place using `hardcoded_csv`, optionally exporting untranslated strings.
 pub fn patch_executable(
   backend: PatcherBackend,
   patcher_path: &Path,
   exe_path: &Path,
   hardcoded_csv: &Path,
+  untranslated_csv: Option<&Path>,
 ) -> Result<()> {
   match backend {
     PatcherBackend::Cli => {
-      let args = vec![
-        OsString::from("patch_executable"),
-        OsString::from("--source"),
-        exe_path.as_os_str().to_os_string(),
-        OsString::from("--dictionary"),
-        hardcoded_csv.as_os_str().to_os_string(),
-      ];
+      let args = build_patch_executable_cli_args(exe_path, hardcoded_csv, untranslated_csv);
       run_cli(patcher_path, &args)
     }
     PatcherBackend::Library => run_library(patcher_path, "patch_executable_file", |lib| {
       let source = path_to_cstring(exe_path)?;
       let dict = path_to_cstring(hardcoded_csv)?;
+      let untranslated = untranslated_csv.map(path_to_cstring).transpose()?;
+      let untranslated_ptr = untranslated
+        .as_ref()
+        .map_or(std::ptr::null(), |s| s.as_ptr());
       // SAFETY: Symbol signature matches `patch_executable_file` in df-translation-library C ABI.
       let func: libloading::Symbol<PatchExecutableFileFn> = unsafe { lib.get(b"patch_executable_file\0")? };
-      Ok(unsafe { func(source.as_ptr(), dict.as_ptr(), std::ptr::null(), std::ptr::null()) })
+      Ok(unsafe { func(source.as_ptr(), dict.as_ptr(), std::ptr::null(), untranslated_ptr) })
     }),
   }
 }
@@ -605,5 +623,36 @@ mod tests {
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     clean(PatcherBackend::Cli, &cli, game.path()).unwrap();
+  }
+
+  #[test]
+  fn patch_executable_cli_args_include_untranslated_when_provided() {
+    let exe = Path::new("/tmp/df/dwarfort");
+    let hardcoded = Path::new("/tmp/df/dfint-data/hardcoded.csv");
+    let untranslated = Path::new("/tmp/df/dfint-data/dictionary.csv.untranslated");
+
+    assert_eq!(
+      build_patch_executable_cli_args(exe, hardcoded, None),
+      vec![
+        OsString::from("patch_executable"),
+        OsString::from("--source"),
+        OsString::from("/tmp/df/dwarfort"),
+        OsString::from("--dictionary"),
+        OsString::from("/tmp/df/dfint-data/hardcoded.csv"),
+      ]
+    );
+
+    assert_eq!(
+      build_patch_executable_cli_args(exe, hardcoded, Some(untranslated)),
+      vec![
+        OsString::from("patch_executable"),
+        OsString::from("--source"),
+        OsString::from("/tmp/df/dwarfort"),
+        OsString::from("--dictionary"),
+        OsString::from("/tmp/df/dfint-data/hardcoded.csv"),
+        OsString::from("--untranslated"),
+        OsString::from("/tmp/df/dfint-data/dictionary.csv.untranslated"),
+      ]
+    );
   }
 }

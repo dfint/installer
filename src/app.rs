@@ -343,7 +343,7 @@ impl eframe::App for App {
       ui.add_space(20.);
 
       self.render_action_button(ui);
-      if self.mode == TranslationMode::Patch {
+      if matches!(self.mode, TranslationMode::Patch | TranslationMode::Hybrid) {
         let metadata_errors = [
           self.patcher_metadata_error.as_deref(),
           self.dict_v4_metadata_error.as_deref(),
@@ -383,7 +383,7 @@ impl eframe::App for App {
 }
 
 impl App {
-  fn render_hook_mode(&mut self, ui: &mut Ui) {
+  fn render_hook_section(&mut self, ui: &mut Ui) {
     ui.horizontal(|ui| {
       ui.heading(t!("Hook"));
     });
@@ -417,30 +417,9 @@ impl App {
         ui.colored_label(color, text);
         ui.end_row();
       });
-    ui.add_space(20.);
-
-    ui.heading(t!("Dictionary"));
-    ui.separator();
-
-    let languages: Vec<String> = self
-      .dict_metadata
-      .vec_manifests
-      .iter()
-      .map(|item| item.language.clone())
-      .collect();
-    self.render_dictionary_grid(
-      ui,
-      "dictionary grid",
-      &languages,
-      self.dict_checksum,
-      self.dict_metadata.manifest.checksum,
-      self.dict_metadata_loading,
-      self.dict_metadata.vec_manifests.is_empty(),
-      true,
-    );
   }
 
-  fn render_patch_mode(&mut self, ui: &mut Ui) {
+  fn render_patcher_section(&mut self, ui: &mut Ui) {
     ui.heading(t!("Patcher"));
     ui.separator();
 
@@ -499,6 +478,35 @@ impl App {
         ui.colored_label(color, text);
         ui.end_row();
       });
+  }
+
+  fn render_hook_mode(&mut self, ui: &mut Ui) {
+    self.render_hook_section(ui);
+    ui.add_space(20.);
+
+    ui.heading(t!("Dictionary"));
+    ui.separator();
+
+    let languages: Vec<String> = self
+      .dict_metadata
+      .vec_manifests
+      .iter()
+      .map(|item| item.language.clone())
+      .collect();
+    self.render_dictionary_grid(
+      ui,
+      "dictionary grid",
+      &languages,
+      self.dict_checksum,
+      self.dict_metadata.manifest.checksum,
+      self.dict_metadata_loading,
+      self.dict_metadata.vec_manifests.is_empty(),
+      true,
+    );
+  }
+
+  fn render_patch_mode(&mut self, ui: &mut Ui) {
+    self.render_patcher_section(ui);
     ui.add_space(20.);
 
     ui.heading(t!("Dictionary"));
@@ -523,10 +531,32 @@ impl App {
   }
 
   fn render_hybrid_mode(&mut self, ui: &mut Ui) {
-    ui.heading(t!("Hybrid mode"));
+    self.render_hook_section(ui);
+    ui.add_space(20.);
+    self.render_patcher_section(ui);
+    ui.add_space(20.);
+
+    ui.heading(t!("Dictionary"));
     ui.separator();
-    ui.add_space(5.);
-    ui.label(t!("Hybrid mode is under development (patch + hook)."));
+
+    let languages: Vec<String> = self
+      .dict_v4_metadata
+      .vec_manifests
+      .iter()
+      .map(|item| item.language.clone())
+      .collect();
+    let dict_applied =
+      self.patch_applied && self.patch_error.is_none() && (!self.bin.valid || self.bin.dir.join(PATH_DICT).is_file());
+    self.render_dictionary_grid(
+      ui,
+      "dictionary v4 hybrid grid",
+      &languages,
+      self.dict_v4_checksum,
+      self.dict_v4_metadata.manifest.checksum,
+      self.dict_v4_metadata_loading,
+      self.dict_v4_metadata.vec_manifests.is_empty(),
+      dict_applied,
+    );
   }
 
   #[allow(clippy::too_many_arguments)]
@@ -615,7 +645,19 @@ impl App {
             || !self.patch_applied
             || self.hook_files_present())
       }
-      TranslationMode::Hybrid => false,
+      TranslationMode::Hybrid => {
+        self.bin.checksum != 0
+          && self.hook_supported()
+          && self.patcher_metadata.manifest.file_checksum != 0
+          && self.dict_v4_metadata.manifest.checksum != 0
+          && self.selected_language != "None"
+          && (self.hook_metadata.manifest.checksum != self.hook_checksum
+            || self.patcher_metadata.manifest.file_checksum != self.patcher_checksum
+            || self.dict_v4_metadata.manifest.checksum != self.dict_v4_checksum
+            || self.patch_error.is_some()
+            || !self.patch_applied
+            || !self.bin.dir.join(PATH_DICT).is_file())
+      }
     };
 
     if self.loading > 0 || action_needed {

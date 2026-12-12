@@ -536,7 +536,7 @@ impl App {
 
   fn active_catalog_supports(&self, language: &str) -> (bool, bool, bool) {
     match self.mode {
-      TranslationMode::Patch => (
+      TranslationMode::Patch | TranslationMode::Hybrid => (
         !self.dict_v4_metadata.vec_manifests.is_empty(),
         self
           .dict_v4_metadata
@@ -545,7 +545,7 @@ impl App {
           .any(|item| item.language == language),
         self.dict_v4_metadata_live,
       ),
-      TranslationMode::Hook | TranslationMode::Hybrid => (
+      TranslationMode::Hook => (
         !self.dict_metadata.vec_manifests.is_empty(),
         self
           .dict_metadata
@@ -597,8 +597,8 @@ impl App {
     locale_candidates(locale)
       .into_iter()
       .find_map(|code| match self.mode {
-        TranslationMode::Patch => self.dict_v4_metadata.pick_language_by_code(Some(&code)),
-        TranslationMode::Hook | TranslationMode::Hybrid => self.dict_metadata.pick_language_by_code(Some(code)),
+        TranslationMode::Patch | TranslationMode::Hybrid => self.dict_v4_metadata.pick_language_by_code(Some(&code)),
+        TranslationMode::Hook => self.dict_metadata.pick_language_by_code(Some(code)),
       })
   }
 
@@ -724,8 +724,8 @@ impl App {
 
     match self.mode {
       TranslationMode::Hook => self.update_hook_mode(),
-      TranslationMode::Patch => self.update_patch_mode(),
-      TranslationMode::Hybrid => {}
+      TranslationMode::Patch => self.update_patch_or_hybrid_mode(false),
+      TranslationMode::Hybrid => self.update_patch_or_hybrid_mode(true),
     }
   }
 
@@ -822,13 +822,15 @@ impl App {
     }
   }
 
-  fn update_patch_mode(&mut self) {
+  fn update_patch_or_hybrid_mode(&mut self, hybrid: bool) {
     let patcher_manifest = self.patcher_metadata.manifest.clone();
     let dict_manifest = self.dict_v4_metadata.manifest.clone();
+    let hook_manifest = self.hook_metadata.manifest.clone();
     if self.bin.checksum == 0
       || patcher_manifest.file_checksum == 0
       || dict_manifest.checksum == 0
       || self.selected_language == "None"
+      || (hybrid && !self.hook_supported())
     {
       return;
     }
@@ -842,9 +844,19 @@ impl App {
     let patcher_dest = patcher::patcher_path(&game_dir, backend);
     let preserve_hook = self.hook_files_present() && !self.patch_backups_present();
 
+    let need_hook = hybrid && self.hook_checksum != hook_manifest.checksum;
     let need_patcher = self.patcher_checksum != patcher_manifest.file_checksum || !patcher_dest.is_file();
     let need_dict = self.dict_v4_checksum != dict_manifest.checksum;
 
+    let hook_binary_paths = need_hook.then(|| [lib_path.clone(), dfhooks_path.clone()]);
+    let hook_downloads = need_hook.then(|| {
+      vec![
+        (hook_manifest.lib, lib_path.clone()),
+        (hook_manifest.config, game_dir.join(PATH_CONFIG)),
+        (hook_manifest.offsets, game_dir.join(PATH_OFFSETS)),
+        (hook_manifest.dfhooks, dfhooks_path.clone()),
+      ]
+    });
     let dict_downloads: Vec<(String, PathBuf)> = dict_manifest
       .resource_pairs(&game_dir)
       .into_iter()
@@ -858,6 +870,11 @@ impl App {
       move || {
         let data_dir = game_dir.join(PATH_DATA);
         std::fs::create_dir_all(&data_dir).with_context(|| format!("Prepare {}", data_dir.display()))?;
+        let hook_resources = if let Some(downloads) = hook_downloads {
+          prepare_downloads(downloads, &progress).context("Prepare Hook resources")?
+        } else {
+          Vec::new()
+        };
         let new_patcher = if need_patcher {
           let bytes = download_resource(&patcher_manifest.url, &patcher_dest, &progress).context("Install patcher")?;
           progress(file_stage(t!("Verifying file"), &patcher_dest));
@@ -891,6 +908,8 @@ impl App {
           .transpose()?;
         let pending = game_dir.join(PATH_PATCH_PENDING);
         let language_stripped = game_dir.join(PATH_LANGUAGE_STRIPPED);
+        let untranslated_tmp = game_dir.join(PATH_DICT_UNTRANSLATED_TMP);
+        let dict_path = game_dir.join(PATH_DICT);
         write_atomic(&pending, &[]).context("Mark Patch pending")?;
         remove_if_present(&language_stripped).context("Clear language-stripped marker")?;
         if let Some(bytes) = new_patcher {
@@ -934,11 +953,27 @@ impl App {
           patcher::restore_external_files(backend, &patcher_dest, &game_dir)
             .with_context(|| format!("Restore external files in {}", game_dir.display()))?;
 
+          remove_if_present(&untranslated_tmp).context("Clear temporary untranslated dictionary")?;
           if dict_manifest.hardcoded_csv.is_some() {
             let dictionary = game_dir.join(PATH_HARDCODED_DICT);
             progress(file_stage(t!("Patching executable"), &exe_path));
-            patcher::patch_executable(backend, &patcher_dest, &exe_path, &dictionary)
-              .with_context(|| format!("Patch {} using {}", exe_path.display(), dictionary.display()))?;
+            patcher::patch_executable(
+              backend,
+              &patcher_dest,
+              &exe_path,
+              &dictionary,
+              hybrid.then_some(untranslated_tmp.as_path()),
+            )
+            .with_context(|| format!("Patch {} using {}", exe_path.display(), dictionary.display()))?;
+            if hybrid {
+              let untranslated_bytes = std::fs::read(&untranslated_tmp)
+                .with_context(|| format!("Read untranslated dictionary {}", untranslated_tmp.display()))?;
+              write_atomic(&dict_path, &untranslated_bytes)
+                .with_context(|| format!("Write {}", dict_path.display()))?;
+              remove_if_present(&untranslated_tmp).context("Clean up temporary untranslated dictionary")?;
+            }
+          } else if hybrid {
+            write_atomic(&dict_path, &[]).with_context(|| format!("Write empty {}", dict_path.display()))?;
           }
 
           let objects = dict_manifest
@@ -977,12 +1012,25 @@ impl App {
           for (path, bytes) in &shared_resources {
             write_resource(path, bytes, &progress).context("Install font or encoding")?;
           }
-          progress(t!("Finishing Patch installation…"));
-          remove_hook_specific_files(&game_dir, &lib_path, &dfhooks_path).context("Remove Hook files")?;
+          if hybrid {
+            if !hook_resources.is_empty() {
+              progress(t!("Installing Hook files…"));
+              for (path, bytes) in &hook_resources {
+                write_resource(path, bytes, &progress)?;
+              }
+              if let Some(paths) = &hook_binary_paths {
+                verify_hook_files_present(paths)?;
+              }
+            }
+          } else {
+            progress(t!("Finishing Patch installation…"));
+            remove_hook_specific_files(&game_dir, &lib_path, &dfhooks_path).context("Remove Hook files")?;
+          }
           remove_if_present(&pending)
         };
         match (apply(), hook_snapshot) {
           (Err(err), Some(snapshot)) => {
+            let _ = remove_if_present(&untranslated_tmp);
             progress(t!("Restoring the previous Hook…"));
             let patch_id = DfBinary::patch_id_path_for(&exe_path);
             let cleanup = match (patch_id.is_file(), has_external_backups(&game_dir)) {
@@ -1005,6 +1053,10 @@ impl App {
                 Err(err.context(format!("Unable to fully restore the previous Hook: {details}")))
               }
             }
+          }
+          (Err(err), None) => {
+            let _ = remove_if_present(&untranslated_tmp);
+            Err(err)
           }
           (result, _) => result,
         }
@@ -1291,6 +1343,7 @@ fn remove_patch_specific_files(game_dir: &Path) -> Result<()> {
     PATH_OBJECTS_DICT,
     PATH_LUA_DICT,
     PATH_TEXT_SET_DICT,
+    PATH_DICT_UNTRANSLATED_TMP,
     PATH_PATCHER_LOG,
     PATH_PATCH_PENDING,
     PATH_LANGUAGE_STRIPPED,
@@ -1593,6 +1646,23 @@ mod tests {
     assert_eq!(app.pick_system_language("pt-BR").as_deref(), Some("Português (Brasil)"));
     assert_eq!(app.pick_system_language("en-US").as_deref(), Some("English"));
     assert_eq!(app.pick_system_language("fr-FR"), None);
+
+    app.mode = TranslationMode::Hybrid;
+    assert_eq!(app.active_catalog_supports("Português (Brasil)"), (true, true, false));
+    assert_eq!(app.pick_system_language("pt-BR").as_deref(), Some("Português (Brasil)"));
+    assert_eq!(app.pick_system_language("en-US").as_deref(), Some("English"));
+    assert_eq!(app.pick_system_language("fr-FR"), None);
+  }
+
+  #[test]
+  fn remove_patch_specific_files_removes_untranslated_tmp() {
+    let game = tempfile::tempdir().unwrap();
+    let tmp_dict = game.path().join(PATH_DICT_UNTRANSLATED_TMP);
+    std::fs::create_dir_all(tmp_dict.parent().unwrap()).unwrap();
+    std::fs::write(&tmp_dict, b"orig,trans\n").unwrap();
+
+    remove_patch_specific_files(game.path()).unwrap();
+    assert!(!tmp_dict.exists());
   }
 
   #[test]

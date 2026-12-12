@@ -39,7 +39,7 @@ impl Default for Settings {
       bin: PathBuf::new(),
       selected_language: "None".into(),
       theme: "system".into(),
-      mode: TranslationMode::Patch,
+      mode: TranslationMode::Hybrid,
       patcher_backend: PatcherBackend::default(),
     }
   }
@@ -76,8 +76,8 @@ mod tests {
   use super::*;
 
   #[test]
-  fn first_launch_defaults_to_patch() {
-    assert_eq!(Settings::default().mode, TranslationMode::Patch);
+  fn first_launch_defaults_to_hybrid() {
+    assert_eq!(Settings::default().mode, TranslationMode::Hybrid);
   }
 
   #[test]
