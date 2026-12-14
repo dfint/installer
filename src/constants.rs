@@ -14,10 +14,7 @@ pub const PATH_CACHE_FILE: &'static str = "./dfint-installer.cache";
 pub const PATH_SETTINGS_FILE: &'static str = "./dfint-installer.conf";
 pub const PATH_ERROR_FILE: &'static str = "./dfint-error.log";
 
-pub const BASE_URL: [&'static str; 2] = [
-  "https://dfint.github.io",
-  "https://gitverse.ru/api/repos/dfint/data-mirror/raw/branch/master",
-];
+pub const BASE_URL: [&'static str; 2] = ["https://dfint.github.io", "https://dfint.gitverse.site/data-mirror"];
 
 pub const URL_HOOK_MANIFEST: &'static str = "/update-data/metadata/hook_v3.json";
 pub const URL_DICT_MANIFEST: &'static str = "/update-data/metadata/dict_v3.json";
