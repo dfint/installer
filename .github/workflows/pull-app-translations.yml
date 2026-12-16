@@ -20,6 +20,7 @@ jobs:
         curl -o- https://raw.githubusercontent.com/transifex/cli/master/install.sh | bash
 
     - name: Pull translations
+      id: pull
       env:
         TX_TOKEN: ${{ secrets.TX_TOKEN }}
       run: |
@@ -33,12 +34,22 @@ jobs:
         rm -f ./locale/lt.json
         rm -f ./locale/sv.json
         rm -f ./locale/kk.json
+        langs=$(
+          git status --porcelain -uall -- 'locale/*.json' \
+            | cut -c4- \
+            | sed -n 's|^locale/\([^/]*\)\.json$|\1|p' \
+            | grep -vx 'en' \
+            | sort -u \
+            | paste -sd, - \
+            | sed 's/,/, /g'
+        )
+        echo "langs=$langs" >> "$GITHUB_OUTPUT"
 
     - name: Create Pull Request
       uses: peter-evans/create-pull-request@v8
       with:
-        title: Update translation file(s) of the app
-        commit-message: Update translation file(s) of the app
+        title: ${{ steps.pull.outputs.langs != '' && format('Update translation file(s) of the app ({0})', steps.pull.outputs.langs) || 'Update translation file(s) of the app' }}
+        commit-message: ${{ steps.pull.outputs.langs != '' && format('Update translation file(s) of the app ({0})', steps.pull.outputs.langs) || 'Update translation file(s) of the app' }}
         author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
         add-paths: locale/*
         delete-branch: true
