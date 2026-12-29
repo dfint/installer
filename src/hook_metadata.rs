@@ -36,7 +36,7 @@ pub struct HookMetadata {
 impl HookMetadata {
   pub fn from_urls(url: &str, latest_url: &str, pick_df_checksum: Option<u32>, os: Option<OS>) -> Result<Self> {
     let manifests: Vec<Manifest> = fetch::fetch_json(url)?;
-    let latest_manifests: Option<LatestManifests> = fetch::fetch_json(latest_url).ok();
+    let latest_manifests: Option<LatestManifests> = fetch::fetch_optional_json(latest_url).ok();
 
     let mut metadata = Self {
       manifest: Manifest::default(),

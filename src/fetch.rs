@@ -71,11 +71,18 @@ fn fetch_with_fallback<T>(
   }
 }
 
+fn read_json<T: for<'de> serde::Deserialize<'de>>(url: &str) -> Result<T> {
+  let res = HTTP_AGENT.get(url).call().map_err(anyhow::Error::from)?;
+  serde_json::from_reader(res.into_body().into_reader()).with_context(|| format!("Invalid metadata from {url}"))
+}
+
 pub fn fetch_json<T: for<'de> serde::Deserialize<'de>>(path: &str) -> Result<T> {
-  fetch_with_fallback(&BASE_URL, &BASE_URL_INDEX, path, |url| {
-    let res = HTTP_AGENT.get(url).call().map_err(anyhow::Error::from)?;
-    serde_json::from_reader(res.into_body().into_reader()).with_context(|| format!("Invalid metadata from {url}"))
-  })
+  fetch_with_fallback(&BASE_URL, &BASE_URL_INDEX, path, read_json)
+}
+
+pub fn fetch_optional_json<T: for<'de> serde::Deserialize<'de>>(path: &str) -> Result<T> {
+  let local_index = AtomicUsize::new(BASE_URL_INDEX.load(Ordering::Relaxed));
+  fetch_with_fallback(&BASE_URL, &local_index, path, read_json)
 }
 
 pub fn fetch_bytes(path: &str) -> Result<Vec<u8>> {
