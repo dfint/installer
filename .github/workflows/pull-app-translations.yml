@@ -32,7 +32,6 @@ jobs:
         rm -f ./locale/vi.json
         # Not enough translation percentage of the game itself
         rm -f ./locale/lt.json
-        rm -f ./locale/sv.json
         rm -f ./locale/kk.json
         langs=$(
           git status --porcelain -uall -- 'locale/*.json' \
