@@ -114,8 +114,8 @@ impl App {
   pub fn hook_supported(&self) -> bool {
     self.bin.valid
       && self.bin.checksum != 0
-      && self.hook_metadata.manifest.df == self.bin.checksum
       && self.hook_metadata.manifest.checksum != 0
+      && (self.hook_metadata.manifest.df == self.bin.checksum || self.hook_metadata.is_fallback())
   }
 
   /// Returns whether the patch appears applied for the currently selected `dict_v4` manifest.
@@ -201,7 +201,9 @@ impl App {
         return;
       }
       self.bin = bin;
-      self.hook_metadata.pick_df_checksum(self.bin.checksum);
+      self
+        .hook_metadata
+        .pick(Some(self.bin.checksum), Some(self.bin.os));
       self
         .patcher_metadata
         .pick(self.patcher_backend, self.bin.checksum);
@@ -228,6 +230,7 @@ impl App {
       let _ = Cache {
         hook_manifest: self.hook_metadata.manifest.clone(),
         vec_hook_manifests: self.hook_metadata.vec_manifests.clone(),
+        latest_hook_manifests: self.hook_metadata.latest_manifests.clone(),
         dict_manifest: self.dict_metadata.manifest.clone(),
         vec_dict_manifests: self.dict_metadata.vec_manifests.clone(),
         patcher_manifest: self.patcher_metadata.manifest.clone(),
@@ -247,10 +250,17 @@ impl App {
           self.hook_metadata_loading = false;
           match result {
             Ok(metadata) => {
+              let cached_latest = self.hook_metadata.latest_manifests.clone();
               self.hook_metadata = metadata;
-              if self.bin.valid {
-                self.hook_metadata.pick_df_checksum(self.bin.checksum);
+              if self.hook_metadata.latest_manifests.is_none() {
+                self.hook_metadata.latest_manifests = cached_latest;
               }
+              if self.bin.valid {
+                self
+                  .hook_metadata
+                  .pick(Some(self.bin.checksum), Some(self.bin.os));
+              }
+              self.hook_checksum = self.local_hook_checksum().unwrap_or(0);
               if self.mode == TranslationMode::Hook && self.hook_metadata.manifest.checksum == 0 && self.bin.valid {
                 error!(self, t!("This DF version is not supported"));
               }
@@ -426,7 +436,9 @@ impl App {
           self.patcher_metadata = data.patcher_metadata;
           self.dict_v4_metadata = data.dict_v4_metadata;
           if self.bin.valid {
-            self.hook_metadata.pick_df_checksum(self.bin.checksum);
+            self
+              .hook_metadata
+              .pick(Some(self.bin.checksum), Some(self.bin.os));
             self
               .patcher_metadata
               .pick(self.patcher_backend, self.bin.checksum);
@@ -435,10 +447,11 @@ impl App {
           self.refresh_local_state();
 
           let checksum = self.bin.checksum;
+          let os = self.bin.valid.then_some(self.bin.os);
 
           self.hook_metadata_loading = true;
           self.pool.execute(
-            move || HookMetadata::from_url(URL_HOOK_MANIFEST, Some(checksum)),
+            move || HookMetadata::from_urls(URL_HOOK_MANIFEST, URL_HOOK_LATEST_MANIFEST, Some(checksum), os),
             Message::HookMetadataLoaded,
           );
 
@@ -756,14 +769,9 @@ impl App {
     }
 
     let hook_binary_paths = need_hook.then(|| [self.bin.lib_path.clone(), self.bin.dfhooks_path.clone()]);
-    let hook_downloads = need_hook.then(|| {
-      vec![
-        (hook_manifest.lib, self.bin.lib_path.clone()),
-        (hook_manifest.config, self.bin.dir.join(PATH_CONFIG)),
-        (hook_manifest.offsets, self.bin.dir.join(PATH_OFFSETS)),
-        (hook_manifest.dfhooks, self.bin.dfhooks_path.clone()),
-      ]
-    });
+    let remove_stale_offsets = need_hook && hook_manifest.offsets.is_empty();
+    let offsets_path = self.bin.dir.join(PATH_OFFSETS);
+    let hook_downloads = need_hook.then(|| self.hook_download_pairs(&hook_manifest));
     let dict_downloads = need_dict.then(|| {
       vec![
         (dict_manifest.csv, self.bin.dir.join(PATH_DICT)),
@@ -789,6 +797,9 @@ impl App {
           for (path, bytes) in hook.iter().chain(&dictionary) {
             write_resource(path, bytes, &progress)?;
           }
+          if remove_stale_offsets {
+            remove_if_present(&offsets_path)?;
+          }
           if let Some(paths) = &hook_binary_paths {
             verify_hook_files_present(paths)?;
           }
@@ -800,11 +811,15 @@ impl App {
     }
 
     if let Some(downloads) = hook_downloads {
+      let offsets_path = offsets_path.clone();
       let progress = self.report_progress(ProgressKind::Hook);
       self.loading += 1;
       self.pool.execute(
         move || {
           install_downloads(downloads, &progress)?;
+          if remove_stale_offsets {
+            remove_if_present(&offsets_path)?;
+          }
           if let Some(paths) = &hook_binary_paths {
             verify_hook_files_present(paths)?;
           }
@@ -849,14 +864,8 @@ impl App {
     let need_dict = self.dict_v4_checksum != dict_manifest.checksum;
 
     let hook_binary_paths = hybrid.then(|| [lib_path.clone(), dfhooks_path.clone()]);
-    let hook_downloads = need_hook.then(|| {
-      vec![
-        (hook_manifest.lib, lib_path.clone()),
-        (hook_manifest.config, game_dir.join(PATH_CONFIG)),
-        (hook_manifest.offsets, game_dir.join(PATH_OFFSETS)),
-        (hook_manifest.dfhooks, dfhooks_path.clone()),
-      ]
-    });
+    let remove_stale_offsets = need_hook && hook_manifest.offsets.is_empty();
+    let hook_downloads = need_hook.then(|| self.hook_download_pairs(&hook_manifest));
     let dict_downloads: Vec<(String, PathBuf)> = dict_manifest
       .resource_pairs(&game_dir)
       .into_iter()
@@ -1017,6 +1026,9 @@ impl App {
               for (path, bytes) in &hook_resources {
                 write_resource(path, bytes, &progress)?;
               }
+              if remove_stale_offsets {
+                remove_if_present(&game_dir.join(PATH_OFFSETS))?;
+              }
             }
             if let Some(paths) = &hook_binary_paths {
               verify_hook_files_present(paths)?;
@@ -1113,13 +1125,28 @@ impl App {
     );
   }
 
+  fn hook_download_pairs(&self, hook_manifest: &crate::hook_metadata::Manifest) -> Vec<(String, PathBuf)> {
+    let mut downloads = vec![
+      (hook_manifest.lib.clone(), self.bin.lib_path.clone()),
+      (hook_manifest.config.clone(), self.bin.dir.join(PATH_CONFIG)),
+      (hook_manifest.dfhooks.clone(), self.bin.dfhooks_path.clone()),
+    ];
+    if !hook_manifest.offsets.is_empty() {
+      downloads.push((hook_manifest.offsets.clone(), self.bin.dir.join(PATH_OFFSETS)));
+    }
+    downloads
+  }
+
   pub fn local_hook_checksum(&self) -> Result<u32> {
-    checksum_for_files(vec![
+    let mut files = vec![
       self.bin.lib_path.clone(),
       self.bin.dir.join(PATH_CONFIG),
-      self.bin.dir.join(PATH_OFFSETS),
       self.bin.dfhooks_path.clone(),
-    ])
+    ];
+    if !self.hook_metadata.is_fallback() {
+      files.insert(2, self.bin.dir.join(PATH_OFFSETS));
+    }
+    checksum_for_files(files)
   }
 
   pub fn local_dict_checksum(&self) -> Result<u32> {

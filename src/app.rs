@@ -404,14 +404,20 @@ impl App {
         } else {
           match (
             self.hook_metadata.manifest.df == self.bin.checksum,
+            self.hook_metadata.is_fallback(),
             self.hook_metadata.manifest.checksum == self.hook_checksum,
             self.hook_metadata.manifest.checksum == 0,
             self.hook_metadata.vec_manifests.is_empty(),
           ) {
-            (_, _, true, true) => (format!("✖ {}", t!("hook data was not loaded")), COLOR_ERROR),
-            (false, _, _, _) => (format!("✖ {}", t!("this DF version is not supported")), COLOR_ERROR),
-            (true, true, _, _) => (format!("✅ {}", t!("up-to-date")), COLOR_UP_TO_DATE),
-            (true, false, _, _) => (format!("⚠ {}", t!("update available")), COLOR_UPDATE_AVAILABLE),
+            (_, _, _, true, true) => (format!("✖ {}", t!("hook data was not loaded")), COLOR_ERROR),
+            (false, false, _, _, _) => (format!("✖ {}", t!("this DF version is not supported")), COLOR_ERROR),
+            (false, true, true, _, _) => (format!("✅ {}", t!("up-to-date (auto-offsets)")), COLOR_UP_TO_DATE),
+            (false, true, false, _, _) => (
+              format!("⚠ {}", t!("update available (auto-offsets)")),
+              COLOR_UPDATE_AVAILABLE,
+            ),
+            (true, _, true, _, _) => (format!("✅ {}", t!("up-to-date")), COLOR_UP_TO_DATE),
+            (true, _, false, _, _) => (format!("⚠ {}", t!("update available")), COLOR_UPDATE_AVAILABLE),
           }
         };
         ui.colored_label(color, text);

@@ -17,6 +17,7 @@ pub const PATH_ERROR_FILE: &'static str = "./dfint-error.log";
 pub const BASE_URL: [&'static str; 2] = ["https://dfint.github.io", "https://dfint.gitverse.site/data-mirror"];
 
 pub const URL_HOOK_MANIFEST: &'static str = "/update-data/metadata/hook_v3.json";
+pub const URL_HOOK_LATEST_MANIFEST: &'static str = "/update-data/metadata/hook_latest.json";
 pub const URL_DICT_MANIFEST: &'static str = "/update-data/metadata/dict_v3.json";
 pub const URL_PATCHER_MANIFEST: &'static str = "/update-data/metadata/patcher.json";
 pub const URL_DICT_V4_MANIFEST: &'static str = "/update-data/metadata/dict_v4.json";

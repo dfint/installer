@@ -4,7 +4,7 @@ use crate::{
   constants::PATH_CACHE_FILE,
   dict_metadata::{DictMetadata, Manifest as DictManifest},
   dict_v4_metadata::{DictV4Metadata, Manifest as DictV4Manifest},
-  hook_metadata::{HookMetadata, Manifest as HookManifest},
+  hook_metadata::{HookMetadata, LatestManifests, Manifest as HookManifest},
   patcher_metadata::{Manifest as PatcherManifest, PatcherMetadata},
 };
 
@@ -20,6 +20,7 @@ pub struct CachedMetadata {
 pub struct Cache {
   pub hook_manifest: HookManifest,
   pub vec_hook_manifests: Vec<HookManifest>,
+  pub latest_hook_manifests: Option<LatestManifests>,
   pub dict_manifest: DictManifest,
   pub vec_dict_manifests: Vec<DictManifest>,
   pub patcher_manifest: PatcherManifest,
@@ -45,6 +46,7 @@ impl Cache {
       hook: HookMetadata {
         manifest: cache.hook_manifest,
         vec_manifests: cache.vec_hook_manifests,
+        latest_manifests: cache.latest_hook_manifests,
       },
       dict: DictMetadata {
         manifest: cache.dict_manifest,
