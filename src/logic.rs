@@ -769,6 +769,8 @@ impl App {
     }
 
     let hook_binary_paths = need_hook.then(|| [self.bin.lib_path.clone(), self.bin.dfhooks_path.clone()]);
+    let remove_stale_offsets = need_hook && hook_manifest.offsets.is_empty();
+    let offsets_path = self.bin.dir.join(PATH_OFFSETS);
     let hook_downloads = need_hook.then(|| self.hook_download_pairs(&hook_manifest));
     let dict_downloads = need_dict.then(|| {
       vec![
@@ -795,6 +797,9 @@ impl App {
           for (path, bytes) in hook.iter().chain(&dictionary) {
             write_resource(path, bytes, &progress)?;
           }
+          if remove_stale_offsets {
+            remove_if_present(&offsets_path)?;
+          }
           if let Some(paths) = &hook_binary_paths {
             verify_hook_files_present(paths)?;
           }
@@ -806,11 +811,15 @@ impl App {
     }
 
     if let Some(downloads) = hook_downloads {
+      let offsets_path = offsets_path.clone();
       let progress = self.report_progress(ProgressKind::Hook);
       self.loading += 1;
       self.pool.execute(
         move || {
           install_downloads(downloads, &progress)?;
+          if remove_stale_offsets {
+            remove_if_present(&offsets_path)?;
+          }
           if let Some(paths) = &hook_binary_paths {
             verify_hook_files_present(paths)?;
           }
@@ -855,6 +864,7 @@ impl App {
     let need_dict = self.dict_v4_checksum != dict_manifest.checksum;
 
     let hook_binary_paths = hybrid.then(|| [lib_path.clone(), dfhooks_path.clone()]);
+    let remove_stale_offsets = need_hook && hook_manifest.offsets.is_empty();
     let hook_downloads = need_hook.then(|| self.hook_download_pairs(&hook_manifest));
     let dict_downloads: Vec<(String, PathBuf)> = dict_manifest
       .resource_pairs(&game_dir)
@@ -1015,6 +1025,9 @@ impl App {
               progress(t!("Installing Hook files…"));
               for (path, bytes) in &hook_resources {
                 write_resource(path, bytes, &progress)?;
+              }
+              if remove_stale_offsets {
+                remove_if_present(&game_dir.join(PATH_OFFSETS))?;
               }
             }
             if let Some(paths) = &hook_binary_paths {
