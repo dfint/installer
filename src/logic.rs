@@ -231,6 +231,7 @@ impl App {
         hook_manifest: self.hook_metadata.manifest.clone(),
         vec_hook_manifests: self.hook_metadata.vec_manifests.clone(),
         latest_hook_manifests: self.hook_metadata.latest_manifests.clone(),
+        dfhooks_latest_manifests: self.hook_metadata.dfhooks_latest_manifests.clone(),
         dict_manifest: self.dict_metadata.manifest.clone(),
         vec_dict_manifests: self.dict_metadata.vec_manifests.clone(),
         patcher_manifest: self.patcher_metadata.manifest.clone(),
@@ -251,9 +252,13 @@ impl App {
           match result {
             Ok(metadata) => {
               let cached_latest = self.hook_metadata.latest_manifests.clone();
+              let cached_dfhooks_latest = self.hook_metadata.dfhooks_latest_manifests.clone();
               self.hook_metadata = metadata;
               if self.hook_metadata.latest_manifests.is_none() {
                 self.hook_metadata.latest_manifests = cached_latest;
+              }
+              if self.hook_metadata.dfhooks_latest_manifests.is_none() {
+                self.hook_metadata.dfhooks_latest_manifests = cached_dfhooks_latest;
               }
               if self.bin.valid {
                 self
@@ -451,7 +456,15 @@ impl App {
 
           self.hook_metadata_loading = true;
           self.pool.execute(
-            move || HookMetadata::from_urls(URL_HOOK_MANIFEST, URL_HOOK_LATEST_MANIFEST, Some(checksum), os),
+            move || {
+              HookMetadata::from_urls(
+                URL_HOOK_MANIFEST,
+                URL_HOOK_LATEST_MANIFEST,
+                URL_DFHOOKS_LATEST_MANIFEST,
+                Some(checksum),
+                os,
+              )
+            },
             Message::HookMetadataLoaded,
           );
 
@@ -1126,25 +1139,26 @@ impl App {
   }
 
   fn hook_download_pairs(&self, hook_manifest: &crate::hook_metadata::Manifest) -> Vec<(String, PathBuf)> {
-    let mut downloads = vec![
-      (hook_manifest.lib.clone(), self.bin.lib_path.clone()),
-      (hook_manifest.config.clone(), self.bin.dir.join(PATH_CONFIG)),
-      (hook_manifest.dfhooks.clone(), self.bin.dfhooks_path.clone()),
-    ];
+    let mut downloads = vec![(hook_manifest.lib.clone(), self.bin.lib_path.clone())];
     if !hook_manifest.offsets.is_empty() {
       downloads.push((hook_manifest.offsets.clone(), self.bin.dir.join(PATH_OFFSETS)));
+    }
+    let config_path = self.bin.dir.join(PATH_CONFIG);
+    if !config_path.is_file() {
+      downloads.push((String::from(URL_HOOK_CONFIG), config_path));
+    }
+    if !self.bin.dfhooks_path.is_file() {
+      if let Some(dfhooks_url) = self.hook_metadata.dfhooks_url(self.bin.os.into()) {
+        downloads.push((dfhooks_url.to_string(), self.bin.dfhooks_path.clone()));
+      }
     }
     downloads
   }
 
   pub fn local_hook_checksum(&self) -> Result<u32> {
-    let mut files = vec![
-      self.bin.lib_path.clone(),
-      self.bin.dir.join(PATH_CONFIG),
-      self.bin.dfhooks_path.clone(),
-    ];
+    let mut files = vec![self.bin.lib_path.clone()];
     if !self.hook_metadata.is_fallback() {
-      files.insert(2, self.bin.dir.join(PATH_OFFSETS));
+      files.push(self.bin.dir.join(PATH_OFFSETS));
     }
     checksum_for_files(files)
   }
@@ -1964,5 +1978,71 @@ mod tests {
       .unwrap();
     app.update_state();
     assert!(!app.has_stale_cleanup_pending());
+  }
+
+  #[test]
+  fn hook_downloads_only_missing_config_and_dfhooks_and_excludes_them_from_checksum() {
+    use crate::df_binary::OS;
+    use crate::hook_metadata::{DfhooksLatestEntry, DfhooksLatestManifests, Manifest as HookManifest};
+
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"elf").unwrap();
+    let mut bin = DfBinary::new(exe);
+    bin.os = OS::Linux;
+    bin.lib_path = game.path().join("libdfhooks_dfint.so");
+    bin.dfhooks_path = game.path().join("libdfhooks.so");
+
+    let manifest = HookManifest {
+      df: 42,
+      checksum: 1,
+      lib: String::from("/update-data/store/libs/hook/0.4.1/hook_0.4.1.so"),
+      offsets: String::from("/update-data/store/offsets/53.18_steam_linux64.toml"),
+    };
+    let app = App {
+      bin,
+      hook_metadata: HookMetadata {
+        manifest: manifest.clone(),
+        vec_manifests: vec![manifest.clone()],
+        latest_manifests: None,
+        dfhooks_latest_manifests: Some(DfhooksLatestManifests {
+          win64: DfhooksLatestEntry::default(),
+          linux64: DfhooksLatestEntry {
+            checksum: 9,
+            dfhooks: String::from("/update-data/store/libs/dfhooks/2026-05-22/libdfhooks.so"),
+          },
+        }),
+      },
+      ..Default::default()
+    };
+
+    // Missing config.toml and dfhooks: both are queued for download.
+    let pairs = app.hook_download_pairs(&manifest);
+    assert_eq!(pairs.len(), 4);
+    assert!(pairs.iter().any(|(u, _)| u == URL_HOOK_CONFIG));
+    assert!(
+      pairs
+        .iter()
+        .any(|(u, _)| u == "/update-data/store/libs/dfhooks/2026-05-22/libdfhooks.so")
+    );
+
+    // Existing config.toml and dfhooks are preserved (not queued for download) and excluded from checksum.
+    std::fs::create_dir_all(game.path().join(PATH_DATA)).unwrap();
+    std::fs::write(game.path().join(PATH_CONFIG), b"custom-config").unwrap();
+    std::fs::write(&app.bin.dfhooks_path, b"custom-dfhooks").unwrap();
+    std::fs::write(&app.bin.lib_path, b"hook-lib").unwrap();
+    std::fs::write(game.path().join(PATH_OFFSETS), b"offsets").unwrap();
+
+    let pairs_existing = app.hook_download_pairs(&manifest);
+    assert_eq!(pairs_existing.len(), 2);
+    assert!(!pairs_existing.iter().any(|(u, _)| u == URL_HOOK_CONFIG));
+    assert!(
+      !pairs_existing
+        .iter()
+        .any(|(u, _)| u == "/update-data/store/libs/dfhooks/2026-05-22/libdfhooks.so")
+    );
+
+    let expected_cs = checksum_for_files(vec![app.bin.lib_path.clone(), game.path().join(PATH_OFFSETS)]).unwrap();
+    assert_eq!(app.local_hook_checksum().unwrap(), expected_cs);
   }
 }
