@@ -1156,6 +1156,9 @@ impl App {
   }
 
   pub fn local_hook_checksum(&self) -> Result<u32> {
+    if !self.bin.dir.join(PATH_CONFIG).is_file() || !self.bin.dfhooks_path.is_file() {
+      return Ok(0);
+    }
     let mut files = vec![self.bin.lib_path.clone()];
     if !self.hook_metadata.is_fallback() {
       files.push(self.bin.dir.join(PATH_OFFSETS));
@@ -2016,7 +2019,7 @@ mod tests {
       ..Default::default()
     };
 
-    // Missing config.toml and dfhooks: both are queued for download.
+    // Missing config.toml and dfhooks: both are queued for download and local checksum reports incomplete (0).
     let pairs = app.hook_download_pairs(&manifest);
     assert_eq!(pairs.len(), 4);
     assert!(pairs.iter().any(|(u, _)| u == URL_HOOK_CONFIG));
@@ -2025,13 +2028,15 @@ mod tests {
         .iter()
         .any(|(u, _)| u == "/update-data/store/libs/dfhooks/2026-05-22/libdfhooks.so")
     );
+    std::fs::write(&app.bin.lib_path, b"hook-lib").unwrap();
+    std::fs::create_dir_all(game.path().join(PATH_DATA)).unwrap();
+    std::fs::write(game.path().join(PATH_OFFSETS), b"offsets").unwrap();
+    assert_eq!(app.local_hook_checksum().unwrap(), 0);
 
     // Existing config.toml and dfhooks are preserved (not queued for download) and excluded from checksum.
-    std::fs::create_dir_all(game.path().join(PATH_DATA)).unwrap();
     std::fs::write(game.path().join(PATH_CONFIG), b"custom-config").unwrap();
+    assert_eq!(app.local_hook_checksum().unwrap(), 0);
     std::fs::write(&app.bin.dfhooks_path, b"custom-dfhooks").unwrap();
-    std::fs::write(&app.bin.lib_path, b"hook-lib").unwrap();
-    std::fs::write(game.path().join(PATH_OFFSETS), b"offsets").unwrap();
 
     let pairs_existing = app.hook_download_pairs(&manifest);
     assert_eq!(pairs_existing.len(), 2);
