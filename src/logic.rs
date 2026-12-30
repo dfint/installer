@@ -784,6 +784,9 @@ impl App {
     let hook_binary_paths = need_hook.then(|| [self.bin.lib_path.clone(), self.bin.dfhooks_path.clone()]);
     let remove_stale_offsets = need_hook && hook_manifest.offsets.is_empty();
     let offsets_path = self.bin.dir.join(PATH_OFFSETS);
+    if need_hook && !self.ensure_dfhooks_available() {
+      return;
+    }
     let hook_downloads = need_hook.then(|| self.hook_download_pairs(&hook_manifest));
     let dict_downloads = need_dict.then(|| {
       vec![
@@ -878,6 +881,9 @@ impl App {
 
     let hook_binary_paths = hybrid.then(|| [lib_path.clone(), dfhooks_path.clone()]);
     let remove_stale_offsets = need_hook && hook_manifest.offsets.is_empty();
+    if hybrid && !self.ensure_dfhooks_available() {
+      return;
+    }
     let hook_downloads = need_hook.then(|| self.hook_download_pairs(&hook_manifest));
     let dict_downloads: Vec<(String, PathBuf)> = dict_manifest
       .resource_pairs(&game_dir)
@@ -1138,16 +1144,30 @@ impl App {
     );
   }
 
+  fn ensure_dfhooks_available(&mut self) -> bool {
+    if std::fs::File::open(&self.bin.dfhooks_path).is_err()
+      && self.hook_metadata.dfhooks_url(Some(self.bin.os)).is_none()
+    {
+      error!(
+        self,
+        t!("Unable to fetch hook metadata..."),
+        "missing dfhooks_latest manifest"
+      );
+      return false;
+    }
+    true
+  }
+
   fn hook_download_pairs(&self, hook_manifest: &crate::hook_metadata::Manifest) -> Vec<(String, PathBuf)> {
     let mut downloads = vec![(hook_manifest.lib.clone(), self.bin.lib_path.clone())];
     if !hook_manifest.offsets.is_empty() {
       downloads.push((hook_manifest.offsets.clone(), self.bin.dir.join(PATH_OFFSETS)));
     }
     let config_path = self.bin.dir.join(PATH_CONFIG);
-    if !config_path.is_file() {
+    if std::fs::File::open(&config_path).is_err() {
       downloads.push((String::from(URL_HOOK_CONFIG), config_path));
     }
-    if !self.bin.dfhooks_path.is_file() {
+    if std::fs::File::open(&self.bin.dfhooks_path).is_err() {
       if let Some(dfhooks_url) = self.hook_metadata.dfhooks_url(self.bin.os.into()) {
         downloads.push((dfhooks_url.to_string(), self.bin.dfhooks_path.clone()));
       }
@@ -1156,7 +1176,9 @@ impl App {
   }
 
   pub fn local_hook_checksum(&self) -> Result<u32> {
-    if !self.bin.dir.join(PATH_CONFIG).is_file() || !self.bin.dfhooks_path.is_file() {
+    if std::fs::File::open(self.bin.dir.join(PATH_CONFIG)).is_err()
+      || std::fs::File::open(&self.bin.dfhooks_path).is_err()
+    {
       return Ok(0);
     }
     let mut files = vec![self.bin.lib_path.clone()];
