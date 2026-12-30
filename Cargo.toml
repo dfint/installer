@@ -1,6 +1,6 @@
 [package]
 name = "dfint-installer"
-version = "0.8.0-alpha1"
+version = "0.8.0-alpha2"
 edition = "2024"
 build = "build.rs"
 
