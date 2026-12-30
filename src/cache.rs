@@ -4,7 +4,7 @@ use crate::{
   constants::PATH_CACHE_FILE,
   dict_metadata::{DictMetadata, Manifest as DictManifest},
   dict_v4_metadata::{DictV4Metadata, Manifest as DictV4Manifest},
-  hook_metadata::{HookMetadata, LatestManifests, Manifest as HookManifest},
+  hook_metadata::{DfhooksLatestManifests, HookMetadata, LatestManifests, Manifest as HookManifest},
   patcher_metadata::{Manifest as PatcherManifest, PatcherMetadata},
 };
 
@@ -21,12 +21,14 @@ pub struct Cache {
   pub hook_manifest: HookManifest,
   pub vec_hook_manifests: Vec<HookManifest>,
   pub latest_hook_manifests: Option<LatestManifests>,
+  pub dfhooks_latest_manifests: Option<DfhooksLatestManifests>,
   pub dict_manifest: DictManifest,
   pub vec_dict_manifests: Vec<DictManifest>,
   pub patcher_manifest: PatcherManifest,
   pub vec_patcher_manifests: Vec<PatcherManifest>,
   pub dict_v4_manifest: DictV4Manifest,
   pub vec_dict_v4_manifests: Vec<DictV4Manifest>,
+  pub hook_cache_version: u32,
 }
 
 impl Cache {
@@ -42,12 +44,18 @@ impl Cache {
 
   pub fn load_metadata() -> CachedMetadata {
     let cache = Self::load().unwrap_or_default();
-    CachedMetadata {
-      hook: HookMetadata {
+    let hook = if cache.hook_cache_version >= 4 {
+      HookMetadata {
         manifest: cache.hook_manifest,
         vec_manifests: cache.vec_hook_manifests,
         latest_manifests: cache.latest_hook_manifests,
-      },
+        dfhooks_latest_manifests: cache.dfhooks_latest_manifests,
+      }
+    } else {
+      HookMetadata::default()
+    };
+    CachedMetadata {
+      hook,
       dict: DictMetadata {
         manifest: cache.dict_manifest,
         vec_manifests: cache.vec_dict_manifests,
