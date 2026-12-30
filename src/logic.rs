@@ -124,10 +124,13 @@ impl App {
     {
       return false;
     }
-    if self.dict_v4_metadata.manifest.hardcoded_csv.is_some()
-      && !matches!(DfBinary::needs_executable_restore(&self.bin.path), Ok(true))
-    {
-      return false;
+    let hardcoded_is_empty =
+      std::fs::metadata(self.bin.dir.join(PATH_HARDCODED_DICT)).is_ok_and(|meta| meta.is_file() && meta.len() == 0);
+    if self.dict_v4_metadata.manifest.hardcoded_csv.is_some() {
+      let expected_restore = !hardcoded_is_empty;
+      if !matches!(DfBinary::needs_executable_restore(&self.bin.path), Ok(val) if val == expected_restore) {
+        return false;
+      }
     }
     if self.dict_v4_metadata.manifest.hardcoded_csv.is_none()
       && (!matches!(DfBinary::needs_executable_restore(&self.bin.path), Ok(false))
@@ -1646,6 +1649,37 @@ mod tests {
 
     // Simulate a game update replacing the executable with a different build.
     std::fs::write(&exe, b"new build").unwrap();
+    assert!(!app.compute_patch_applied());
+  }
+
+  #[test]
+  fn empty_hardcoded_patch_accepts_unmodified_executable() {
+    use sha2::{Digest, Sha256};
+
+    let game = tempfile::tempdir().unwrap();
+    let exe = game.path().join("dwarfort");
+    std::fs::write(&exe, b"original").unwrap();
+    std::fs::create_dir_all(game.path().join(PATH_DATA)).unwrap();
+    std::fs::write(game.path().join(PATH_HARDCODED_DICT), b"").unwrap();
+
+    let mut app = App {
+      bin: DfBinary::new(exe.clone()),
+      ..App::default()
+    };
+    app.dict_v4_metadata.manifest.checksum = 42;
+    app.dict_v4_metadata.manifest.hardcoded_csv = Some("/en.csv".into());
+    assert!(app.compute_patch_applied());
+
+    // If an older executable patch is still applied, empty hardcoded.csv still requires restoring it.
+    std::fs::write(&exe, b"patched").unwrap();
+    std::fs::write(DfBinary::backup_path_for(&exe), b"original").unwrap();
+    let identity = [
+      Sha256::digest(b"original"),
+      Sha256::digest(b"original"),
+      Sha256::digest(b"patched"),
+    ]
+    .concat();
+    std::fs::write(DfBinary::patch_id_path_for(&exe), identity).unwrap();
     assert!(!app.compute_patch_applied());
   }
 
