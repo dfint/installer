@@ -238,6 +238,7 @@ impl App {
         vec_patcher_manifests: self.patcher_metadata.vec_manifests.clone(),
         dict_v4_manifest: self.dict_v4_metadata.manifest.clone(),
         vec_dict_v4_manifests: self.dict_v4_metadata.vec_manifests.clone(),
+        hook_cache_version: 4,
       }
       .save();
     }

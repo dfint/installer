@@ -28,6 +28,7 @@ pub struct Cache {
   pub vec_patcher_manifests: Vec<PatcherManifest>,
   pub dict_v4_manifest: DictV4Manifest,
   pub vec_dict_v4_manifests: Vec<DictV4Manifest>,
+  pub hook_cache_version: u32,
 }
 
 impl Cache {
@@ -43,13 +44,18 @@ impl Cache {
 
   pub fn load_metadata() -> CachedMetadata {
     let cache = Self::load().unwrap_or_default();
-    CachedMetadata {
-      hook: HookMetadata {
+    let hook = if cache.hook_cache_version >= 4 {
+      HookMetadata {
         manifest: cache.hook_manifest,
         vec_manifests: cache.vec_hook_manifests,
         latest_manifests: cache.latest_hook_manifests,
         dfhooks_latest_manifests: cache.dfhooks_latest_manifests,
-      },
+      }
+    } else {
+      HookMetadata::default()
+    };
+    CachedMetadata {
+      hook,
       dict: DictMetadata {
         manifest: cache.dict_manifest,
         vec_manifests: cache.vec_dict_manifests,
